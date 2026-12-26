@@ -21,17 +21,28 @@ case "$1 $2" in
   'pr list')
     [[ "$*" == *'--author @me --state open --json number,title,createdAt,headRefName,baseRefName'* ]]
     case $CASE in
-      none) echo '[]' ;;
+      none|lag_empty) echo '[]' ;;
+      lag|foreign|closed) pr 1 | jq -s . ;;
+      capped)
+        pr 1 | jq --argjson limit "${!#}" '. as $pr | [range(1; ([$limit,1000]|min)+1) | $pr + {number:.}]' ;;
       outage) exit 1 ;;
       bad) echo '[{}]' ;;
-      full)
-        if [[ $* == *'--limit 100' ]]; then jq -n '[range(100)]'
-        else pr 1 | jq -s .; fi ;;
       *) { pr 1; pr 2; pr 3; } | jq -s . ;;
     esac ;;
   'pr view')
     [[ $CASE != missing ]] || exit 1
-    pr "$3" ;;
+    if [[ $3 == --json ]]; then
+      [[ $CASE != unavailable ]] || exit 1
+      state=OPEN login=me
+      case $CASE in
+        none|closed) state=CLOSED ;;
+        foreign) login=other ;;
+      esac
+      pr 2 | jq --arg login "$login" --arg state "$state" '. + {author:{login:$login},state:$state}'
+    else
+      pr "$3"
+    fi ;;
+  'api user') echo me ;;
   'pr diff')
     [[ $4 == --name-only && $CASE != single ]]
     echo "unique-$3"
@@ -63,8 +74,13 @@ check files '[3,2,1]' '.order==[2,1] and .strategy=="independent" and .overlaps=
 if grep -Eq '^pr (view|diff) 3 ' "$LOG"; then exit 1; fi
 check single '[1]' '.order==[]' 1
 [[ ! -s $LOG ]]
-check full '' '.order==[1]'
-[[ $(grep -c "^pr list " "$LOG") == 2 ]]
+check lag '' '.order==[2,1] and (.prs[0]|has("author")|not)'
+check lag_empty '' '.order==[2]'
+check foreign '' '.order==[1]'
+check closed '' '.order==[1]'
+check unavailable '' '.error=="GH_ERROR"'
+check capped '' '.error=="GH_ERROR"'
+if grep -q '^pr diff ' "$LOG"; then exit 1; fi
 check none '' '.prs==[] and .order==[]'
 for case_name in broken outage bad; do check "$case_name" '' '.error=="GH_ERROR"'; done
 check missing '[1]' '.error=="GH_ERROR"'

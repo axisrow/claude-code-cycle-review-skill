@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Read-only step 2 planner. Never merges, checks ownership or executes PR code.
+# Read-only step 2 planner. Never merges, authorizes execution or runs PR code.
 # EXPLICIT_PRS='[12,34]' bash plan-multi-pr.sh (empty or [] lists my open PRs).
+# Auto mode includes the current open PR only if its author matches @me.
 # After a user merge pass the previous order as EXPLICIT_PRS and MERGED_PR=12.
 # Read one JSON line (exit 0): prs, overlaps, strategy, order, note, or error.
 # Empty queue is success. Failed/incomplete lookups never produce a partial plan.
@@ -21,18 +22,24 @@ ids=$(jq -ces --arg merged "${MERGED_PR:-}" '
 
 fetch_prs() {
   if [[ $ids == '[]' && -z ${MERGED_PR:-} ]]; then
-    # Avoid silently planning only gh's first page. Retry a full result with
-    # a larger limit until we know the entire set was returned.
-    local limit=100 result count
-    while true; do
-      result=$(gh pr list --author @me --state open --json "$fields" --jq 'sort_by(.createdAt)' --limit "$limit") || return 1
-      count=$(jq -er 'select(type=="array") | length' <<< "$result") || return 1
-      if (( count < limit )); then
-        printf '%s\n' "$result"
-        return
-      fi
-      limit=$((limit * 2))
-    done
+    # Author search may lag behind a branch lookup. Never add a foreign PR
+    # implicitly, even when it is checked out locally.
+    local current me
+    current=$(gh pr view --json "$fields,state,author") || return 1
+    me=$(gh api user --jq .login) || return 1
+    [[ -n $me ]] || return 1
+
+    # Author search caps results at 1000. A full response cannot prove
+    # completeness, so stop before fetching diffs and require explicit IDs.
+    gh pr list --author @me --state open --json "$fields" --jq 'sort_by(.createdAt)' --limit 1000 |
+      jq -ces --argjson current "$current" --arg me "$me" '
+        select(length==1) | .[0] | select(type=="array" and length<1000)
+        | select($current.state=="OPEN" or $current.state=="CLOSED" or $current.state=="MERGED")
+        | if $current.state=="OPEN" then
+            select($current.author.login | type=="string" and length>0)
+            | if $current.author.login==$me and all(.[]; .number!=$current.number)
+              then . + [($current | del(.state,.author))] else . end
+          else . end'
   else
     local n
     for n in $(jq -r '.[]' <<< "$ids"); do

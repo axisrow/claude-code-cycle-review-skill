@@ -10,7 +10,7 @@ argument-hint: "[local|cloud] [pr-numbers...] [onboard]"
 
 Automated PR review cycle until full approval, with multi-PR merge strategy planning.
 
-PR numbers come from `$ARGUMENTS`. Parse them as a free-form string — accept any format (space-separated, comma-separated, prose like "twenty, twenty-one and twenty-five"). If `$ARGUMENTS` is empty — auto-detect the current PR from the branch via `gh pr view --json number -q .number`. Other authors' PRs are never included automatically; the user must pass their numbers explicitly.
+PR numbers come from `$ARGUMENTS`. Parse them as a free-form string — accept any format (space-separated, comma-separated, prose like "twenty, twenty-one and twenty-five"). If `$ARGUMENTS` is empty — let the step-2 planner auto-detect the current PR from the branch. Other authors' PRs are never included automatically; the user must pass their numbers explicitly.
 
 If `$ARGUMENTS` contains the standalone command token `onboard`, or the legacy flags `--onboard` / `--reconfigure`, strip that token out before parsing PR numbers and force step 0 (onboarding) to run again, overwriting the saved config. Treat `onboard` as the preferred user-facing form, e.g. `/cycle-review onboard`.
 
@@ -145,7 +145,7 @@ test -n "$ME" && test -n "$PR_AUTHOR" && [ "$PR_AUTHOR" = "$ME" ] && OWN_PR=true
 ```
 Additionally, if `ACTIVE_MODE = local` and `OWN_PR = false`, force this PR's mode to **cloud** (local mode won't run `/review`/Codex/repro on a foreign PR anyway). But note: **a foreign PR in cloud mode still must not have its code executed locally** — steps 3/7/9/10 gate local edits/test/lint/repro/CI-fix on `OWN_PR`, not on mode. `OWN_PR=false` ⇒ no local execution of PR-controlled code anywhere, regardless of mode. `OWN_PR=true` ⇒ local execution is allowed (it's your own code), in whichever mode is active.
 
-Run the read-only planner beside this skill (Bash, `dangerouslyDisableSandbox: true`). Set `EXPLICIT_PRS` to a JSON array of the positive PR numbers from the stripped arguments (e.g. `[20,21,25]`), or empty for your open PRs. Never pass raw arguments as shell code or silently discard invalid numbers.
+Run the read-only planner beside this skill (Bash, `dangerouslyDisableSandbox: true`). Set `EXPLICIT_PRS` to a JSON array of the positive PR numbers from the stripped arguments (e.g. `[20,21,25]`), or empty for your open PRs. In auto mode the planner checks the current branch separately and includes your open PR even if search missed it. If the branch lookup fails or search reaches 1000 results, stop and ask for explicit PR numbers. Never pass raw arguments as shell code or silently discard invalid numbers.
 
 ```bash
 EXPLICIT_PRS="$EXPLICIT_PRS" MERGED_PR="" bash "<path-to-skill-dir>/plan-multi-pr.sh"
