@@ -28,7 +28,7 @@ The skill has **two review modes**. Pick the active one in step 1 before anythin
 - Otherwise the mode comes from `mode` in the saved config (step 0).
 - If neither a flag nor a saved `mode` is present, default to `cloud` (backward-compatible).
 
-**Both modes are review-only on merge.** Each mode runs the full triage→reply→fix→commit→push loop, then watches CI (`gh pr checks --watch`, step 10 — read-only) and auto-fixes a red CI, then **stops and reports**. The skill **never merges on its own** — merge is a user action. A **Manual merge recipe** (step 11) is provided for when the user later asks to merge, but the cycle does not walk into it. (Previously cloud mode merged autonomously at step 11; removed in 0.5.2.)
+**Both modes are review-only on merge.** Each mode runs the full triage→reply→fix→commit→push loop, then watches CI (`gh pr checks --watch`, step 10 — read-only) and auto-fixes a red CI, then **stops and reports**. The skill **never merges on its own** — merge is a user action. A **Manual merge recipe** (step 11) is provided for when the user later asks to merge, but the cycle does not walk into it.
 
 **Dev mode (codex-fork only):** when the installed codex plugin is the fork (the resolved plugin's `version` in its `plugin.json` contains `-fork`, e.g. `1.0.6-fork.6` — detected from `plugin.json` next to the companion script, not from the companion's file path, since a manual dev symlink can put the fork at a path with no `-fork/` segment at all), onboarding (step 0) additionally asks for a default **Codex model** and **effort**, stored in config and passed to the companion every round as `--model`/`--effort` (step 4) — so you stop setting them ad-hoc. Per-run override: `--model <v>` / `--effort <v>` in the arguments (step 1). Upstream `codex` (version has no `-fork`) ignores both; behavior is unchanged.
 
@@ -400,7 +400,7 @@ Any mismatch before an invoke → do **not** invoke that reviewer; discard the r
 
 6. **Merge** the Codex-mapped findings with the `/review` findings into one list. De-dup obvious overlaps by `path`+`line`+gist (keep the higher severity; note both reviewers flagged it). This merged list is the local "comment set" carried into step 6.
 
-7. **Persist this round's merged findings to a per-run file in the OS temp dir** (so step 9 can re-read findings from EVERY prior round — `/review`'s output lives only in chat and is otherwise lost once the conversation moves on, and Codex's JSON stdout is ephemeral). Use `${TMPDIR:-/tmp}/cycle-review/` (OS-standard temp — macOS `$TMPDIR`, Linux `/tmp`; these are ephemeral run artifacts, not user config). After the merge above, write the merged findings to `${TMPDIR:-/tmp}/cycle-review/<PR>-round<N>.json` where `<PR>` is the PR number and `<N>` is the current cycle number (1/2/3 — same counter the step-6 finalize gate tracks). Build it with `jq -n` so the JSON is always well-formed; one object per round:
+7. **Persist this round's merged findings to a per-run file in the OS temp dir** (so step 9 can re-read findings from EVERY prior round — `/review`'s output lives only in chat and is otherwise lost once the conversation moves on, and Codex's JSON stdout is ephemeral). Use `${TMPDIR:-/tmp}/cycle-review/` (OS-standard temp — macOS `$TMPDIR`, Linux `/tmp`; these are ephemeral run artifacts, not user config). After the merge above, write the merged findings to `${TMPDIR:-/tmp}/cycle-review/<PR>-round<N>.json` where `<PR>` is the PR number and `<N>` is the current cycle number (1/2/3 — same counter the step-6 finalize gate tracks). Use the Write tool directly for JSON and check the file with `jq -e .`. Never insert finding data into shell source; one object per round:
    ```json
    {
      "pr": <PR>, "round": <N>, "timestamp": "<ISO 8601 from date -u +%Y-%m-%dT%H:%M:%SZ>",
@@ -511,42 +511,23 @@ In **cloud** mode those replies attach to the bot's existing comments. In **loca
 
 **Posting the comment is a verified gate, not a soft instruction** — a text "post the comment" is too easy to skip or to satisfy by editing the PR body (`gh pr edit --body`), which is NOT a comment. So: capture the comment id and have `verify-comment.sh` confirm the issue comment actually exists and carries this round's nonce. Local mode has no round nonce yet (step 4 generates one only for cloud pings), so generate it here for the comment marker.
 
-**Reviewer text never crosses into the posting command.** The original reviewer `title`, `claim`, and body are analysis input only. Do not quote, copy, truncate, escape, sanitize, or otherwise transform them for publication. The table's `Finding` cells contain only the triage agent's independently written `public_summary`. This is the security boundary: no reviewer-derived string is ever placed in shell source, a shell variable used for the comment, or a `gh pr comment` argument.
+**Keep findings out of shell source.** Treat every field as untrusted, including agent-generated text. For all posting steps use the **Write tool** to serialize JSON directly. Never construct it with Bash, heredocs, inline `jq --arg` values or generated scripts. Keep reviewer `title`, `claim` and body private. For cloud replies also write the original explanation with Write and pass only its file path to the appropriate GitHub command.
 
-Build the comment directly from agent-authored summaries; no intermediate body file is needed. The nonce is ordinary trusted run data and must remain expanded (an escaped `\$ROUND_NONCE` would land literally and the verifier would return `STALE_NONCE`).
-```bash
-# Generate (or reuse) the round nonce + start timestamp for the local comment marker.
-ROUND_NONCE="${ROUND_NONCE:-$(uuidgen | tr 'A-Z' 'a-z')}"     # Bash, dangerouslyDisableSandbox: true
-ROUND_START_TS="${ROUND_START_TS:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
-REPO_NWO=$(gh repo view --json nameWithOwner -q .nameWithOwner)
-# Each summary below is written independently by the triage agent. It is NOT sourced from
-# or derived by copying/editing a reviewer title, claim, or body.
-COMMENT_BODY=$(jq -nr \
-  --arg nonce "$ROUND_NONCE" \
-  --arg summary_1 '<agent-authored interpretation of verified issue 1>' \
-  --arg summary_2 '<agent-authored interpretation of verified issue 2>' \
-  '"## 🔍 Local review (cycle N) — round \($nonce)
-Reviewed locally (`/review` + Codex companion), no bots pinged.
+For each summary create a private directory with `mktemp -d`, retain the returned absolute path as `SUMMARY_DIR`, and Write `findings.json` there. Use only the installed helper beside this SKILL.md, never a copy from the PR checkout. Pass the numeric PR and trusted run metadata separately. If Write or the helper fails, stop. For local triage include the current cycle, whether Codex ran and one row per verdict (empty `findings` array for a clean round). Use `—` for an unknown location.
 
-| Verdict | Reviewer | Finding | Location |
-|---|---|---|---|
-| FIX | claude | \($summary_1) | path:line |
-| SKIP | codex | \($summary_2) | path:line |
-..."')
-SUMMARY_COMMENT_ID=$(gh pr comment <PR> --body "$COMMENT_BODY" | grep -oE '[0-9]+$')
+```json
+{"cycle":1,"codex":true,"findings":[{"verdict":"FIX","reviewer":"claude","public_summary":"An empty list loses its default value","location":"parser.py:42"}]}
 ```
-The heading MUST include `round <nonce-value>` — `verify-comment.sh` checks the comment body carries that nonce (round-bound, not a reused/old comment). Then immediately verify the comment exists:
+
 ```bash
-RESULT=$(REPO_NWO="$REPO_NWO" COMMENT_ID="$SUMMARY_COMMENT_ID" NONCE="$ROUND_NONCE" SINCE="$ROUND_START_TS" \
-  bash "<path-to-skill-dir>/verify-comment.sh")   # dangerouslyDisableSandbox: true
-case "$RESULT" in
-  VERIFIED\ *) echo "Local triage-summary recorded (comment $SUMMARY_COMMENT_ID).";;
-  *) echo "Local triage-summary NOT recorded (verify-comment.sh: $RESULT). STOP before fixes — do NOT proceed. \
-MISSING = the worker skipped the comment or edited the PR body instead of \`gh pr comment\`; \
-STALE_NONCE/STALE_TIMESTAMP = a reused/old comment."; exit 1;;
-esac
+export ROUND_NONCE ROUND_START_TS REPO_NWO
+ROUND_NONCE=$(uuidgen | tr 'A-Z' 'a-z') || exit 1
+ROUND_START_TS=$(date -u +%Y-%m-%dT%H:%M:%SZ) || exit 1
+REPO_NWO=$(gh repo view --json nameWithOwner -q .nameWithOwner) || exit 1
+bash "<path-to-skill-dir>/post-summary.sh" triage "$PR" < "$SUMMARY_DIR/findings.json" || exit 1
 ```
-All `Bash` calls above run with `dangerouslyDisableSandbox: true`. Only after `VERIFIED` do you proceed to fix the `FIX` items — the gate exists precisely because the soft "post the comment" instruction was being skipped.
+
+The helper renders Markdown from JSON, sends it via `gh pr comment --body-file -` and passes the returned comment ID, nonce and start time to `verify-comment.sh`. Require `VERIFIED <id>` before fixes. Run both posting commands with `dangerouslyDisableSandbox: true`.
 
 #### Decide whether to finalize
 
@@ -659,25 +640,17 @@ Reached only on the **final cycle** — when a round has no `FIX` verdicts (step
 
 **Post a final review-summary table on the PR** (both modes). Accumulate from **every** prior review round — include findings from **both** reviewers (claude `/review` AND Codex companion, plus any human comments). This is the roll-up of the entire review history: what was caught, what was fixed (and in which commit), what was deliberately skipped, and what was UNVERIFIED.
 
-**Do not publish reviewer text.** Re-read the stored findings to understand the history, then write a fresh `public_summary` for every row. The original reviewer `title`, `claim`, and body never enter the final comment, shell source, or variables used to post it. Do not quote, copy, truncate, escape, sanitize, or lightly edit reviewer wording. Only the agent-authored interpretation, verdict, location, and resolution are published.
+Use the step 6 Write-tool procedure in a fresh private directory. Write one row per finding with the original cycle number, reviewer, a fresh one-line `public_summary` in your own words, verdict and resolution (include the fixing SHA when applicable). Avoid table delimiters. If you cannot summarize without copying reviewer text, stop and report it.
 
-```bash
-SUMMARY_BODY=$(jq -nr \
-  --arg finding_1 '<agent-authored interpretation of verified issue 1>' \
-  --arg finding_2 '<agent-authored interpretation of verified issue 2>' \
-  '"## 📋 Review summary — all cycles
-
-| Cycle | Reviewer | Finding | Verdict | Resolution |
-|---|---|---|---|---|
-| 1 | codex | \($finding_1) | FIX | Fixed in <sha> |
-| 1 | claude | \($finding_2) | SKIP | Left as-is |
-| ... | ... | ... | ... | ... |
-
-**Totals:** <N> FIX (all resolved), <N> SKIP, <N> UNVERIFIED."')
-gh pr comment <PR> --body "$SUMMARY_BODY"   # Bash, dangerouslyDisableSandbox: true
+```json
+{"findings":[{"cycle":1,"reviewer":"claude","public_summary":"An empty list loses its default value","verdict":"FIX","resolution":"Fixed in abc1234"}]}
 ```
 
-**Important:** `<agent-authored interpretation ...>` is a semantic placeholder, not a reviewer-title placeholder. The agent must formulate it from its verified understanding without reusing reviewer wording. Keep it to one neutral line of about 80 characters and avoid Markdown table delimiters. If the agent cannot describe the issue without copying the reviewer, stop and report that the public summary could not be produced; never fall back to the original text.
+```bash
+export REPO_NWO
+REPO_NWO=$(gh repo view --json nameWithOwner -q .nameWithOwner) || exit 1
+bash "<path-to-skill-dir>/post-summary.sh" final "$PR" < "$SUMMARY_DIR/findings.json" || exit 1
+```
 
 This table is informational — it does not affect merge decisions. After posting it, proceed per the no-op/apply branch above (step 9, point 1).
 
@@ -703,7 +676,7 @@ If the same CI check fails more than 2 times after fixes — notify the user and
 
 ### 11. Manual merge recipe (both modes — run only when the user asks to merge)
 
-**The cycle never runs this step on its own — both modes are review-only on merge (0.5.2).** This is a recipe for when the user explicitly asks to merge a reviewed PR (e.g. after step 10 reported green CI). It consumes the review-binding record written at step 6's terminal-success transition and merges **only the reviewed head** with GitHub CLI's atomic expected-head guard. Do not walk into this step from the cycle — it is reached only by an explicit user request.
+**The cycle never runs this step on its own — both modes are review-only on merge (as in 0.5.3).** This is a recipe for when the user explicitly asks to merge a reviewed PR (e.g. after step 10 reported green CI). It consumes the review-binding record written at step 6's terminal-success transition and merges **only the reviewed head** with GitHub CLI's atomic expected-head guard. Do not walk into this step from the cycle — it is reached only by an explicit user request.
 
 Load the record, re-read the live PR, and require that **author, head, base-ref, and base-sha all still match the record** — then merge. Any mismatch means the reviewed snapshot is no longer the PR in front of you → stop and re-review, do **not** refresh the stored values, and do **not** retry without the guard. (The record can only exist if the silence gate already passed — step 6 writes it solely from the terminal-success transition — so its presence is proof every configured reviewer answered that round.)
 ```bash
