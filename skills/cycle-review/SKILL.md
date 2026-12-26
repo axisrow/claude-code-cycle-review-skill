@@ -218,8 +218,7 @@ Run this **once per PR, before step 4** — do NOT ask the bots to review a half
 **Local mode is for your own PRs only.** Resolve the author for **each** PR (including every PR in a multi-PR queue) and force cloud mode for anything you didn't author (ownership gate + isolation rationale in step 2):
 ```bash
 ME=$(gh api user --jq .login)                                            # Bash, dangerouslyDisableSandbox: true
-PR_SNAPSHOT=$(gh pr view <PR> --json author,headRefOid,baseRefName,baseRefOid)
-PR_AUTHOR=$(jq -r '.author.login' <<<"$PR_SNAPSHOT")
+PR_AUTHOR=$(gh pr view <PR> --json author --jq .author.login) || exit 1
 if [ "$ACTIVE_MODE" = "local" ] && [ "$PR_AUTHOR" != "$ME" ]; then
   ACTIVE_MODE=cloud
   echo "PR #<PR> is authored by $PR_AUTHOR, not $ME — forcing cloud mode (local review is for your own PRs only)."
@@ -227,12 +226,13 @@ fi
 ```
 For a foreign PR, do **not** launch `/review`, the local Codex companion, or any local executable reproduction. If cloud review then cannot run, stop.
 
-**Bind this review round to both sides of the reviewed diff** (head **and** base — base advancement is normal repo activity, and a review against a stale base must not authorize a merge). Resolve all four once, at round start; all review collection, static verification, scratch-worktree reproduction, and triage in this round apply only to this snapshot:
+**Bind this review round to both sides of the reviewed diff** (head **and** base — base advancement is normal repo activity, and a review against a stale base must not authorize a merge). Run this once per round with the PR number and the **active** mode after the ownership check (Bash, `dangerouslyDisableSandbox: true`). Stop on any error before launching reviewers. Carry these values unchanged through the round, including across Bash calls.
 ```bash
-ROUND_HEAD_SHA=$(jq -r '.headRefOid' <<<"$PR_SNAPSHOT")
-ROUND_BASE_REF=$(jq -r '.baseRefName' <<<"$PR_SNAPSHOT")
-ROUND_BASE_SHA=$(jq -r '.baseRefOid'  <<<"$PR_SNAPSHOT")
-test -n "$ROUND_HEAD_SHA" && test -n "$ROUND_BASE_SHA" || { echo "Could not resolve PR head/base SHA; stop."; exit 1; }
+ROUND=$(PR="$PR" MODE="$ACTIVE_MODE" bash "<path-to-skill-dir>/round-binding.sh") || exit 1
+case "$ROUND" in ERROR*) echo "$ROUND"; exit 1;; esac
+FIELDS=$(jq -er '[.round_head_sha,.round_base_ref,.round_base_sha,.round_nonce,.round_start_ts,
+  (.review_id_floor // "null"),(.inline_id_floor // "null")] | @tsv' <<<"$ROUND") || exit 1
+IFS=$'\t' read -r ROUND_HEAD_SHA ROUND_BASE_REF ROUND_BASE_SHA ROUND_NONCE ROUND_START_TS ROUND_REVIEW_ID_FLOOR ROUND_INLINE_ID_FLOOR <<<"$FIELDS"
 ```
 Create any scratch worktree at exactly `ROUND_HEAD_SHA`; do not resolve a newer SHA per-finding. (The per-run review-binding record — `author`, `reviewed_head_sha`, `reviewed_base_ref`, `reviewed_base_sha` — is written only in step 6's terminal-success transition and consumed in step 11; nothing is written here.)
 
@@ -242,13 +242,8 @@ Create any scratch worktree at exactly `ROUND_HEAD_SHA`; do not resolve a newer 
 
 #### Cloud — ping the bots (SHA-attested)
 
-**Record object-ID floors before the request** so step 6 can tell this round's reviews from older ones (defeats reuse of an old review of the same SHA). Resolve `REPO_NWO` **first** (it's used by both queries), then run them under `set -euo pipefail` so a failed `gh api` (outage/rate-limit) **aborts** instead of silently leaving a floor at `0` (which would make old objects look new):
-```bash
-set -euo pipefail
-REPO_NWO=$(gh repo view --json nameWithOwner -q .nameWithOwner)                 # Bash, dangerouslyDisableSandbox: true
-ROUND_REVIEW_ID_FLOOR=$(gh api --paginate "repos/$REPO_NWO/pulls/$PR/reviews?per_page=100" | jq -s '[(add // [])[]? | .id] | max // 0')
-ROUND_INLINE_ID_FLOOR=$(gh api --paginate "repos/$REPO_NWO/pulls/$PR/comments?per_page=100" | jq -s '[(add // [])[]? | .id] | max // 0')
-```
+The binding already includes the highest review and inline comment IDs across all pages before the request (both floors are null in local mode). An unavailable floor stops the round.
+
 Ping **all configured reviewers in a single comment** — concatenate every configured mention, space-separated, at the start of the body, **and name the exact head SHA** so reviewers (and step 6) bind the review to `ROUND_HEAD_SHA`:
 
 | Configured reviewers | Mention string `<MENTIONS>` |
@@ -257,15 +252,10 @@ Ping **all configured reviewers in a single comment** — concatenate every conf
 | only `@claude` | `@claude` |
 | only `@codex` | `@codex` |
 
-Then post one comment:
-```
-gh pr comment <PR> --body "<MENTIONS> review PR #<PR> at exact head <ROUND_HEAD_SHA> (round <ROUND_NONCE>). Focus on critical issues: bugs, security vulnerabilities, logical errors, data loss risks, performance problems. Do NOT nitpick style, naming conventions, minor formatting, or subjective preferences — only flag issues that could break functionality or cause real harm in production."
-```
-For example, with both configured the body starts with `@claude @codex review PR #<PR> at exact head <ROUND_HEAD_SHA> (round <ROUND_NONCE>).`. Run via `Bash` with `dangerouslyDisableSandbox: true`. **Generate a unique round nonce and capture the request comment's ID + timestamp** (step 6 needs them for causally-bound completion — the nonce proves a reviewer's response is for *this* round, not a delayed edit from the previous one):
+Post once, using the bound nonce and capturing the request comment ID (Bash, `dangerouslyDisableSandbox: true`):
 ```bash
-ROUND_NONCE=$(uuidgen | tr 'A-Z' 'a-z')   # cryptographically unique per round — no collision possible across concurrent rounds (date/PID-based nonces collide on macOS where %N is unsupported and subshells share $$)
-REQUEST_COMMENT_ID=$(gh pr comment <PR> --body "<MENTIONS> review PR #<PR> at exact head <ROUND_HEAD_SHA> (round $ROUND_NONCE). ..." | grep -oE '[0-9]+$')
-ROUND_START_TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+set -euo pipefail
+REQUEST_COMMENT_ID=$(gh pr comment "$PR" --body "<MENTIONS> review PR #$PR at exact head $ROUND_HEAD_SHA (round $ROUND_NONCE). Focus on critical issues: bugs, security vulnerabilities, logical errors, data loss risks, performance problems. Do NOT nitpick style, naming conventions, minor formatting, or subjective preferences — only flag issues that could break functionality or cause real harm in production." | grep -oE '[0-9]+$')
 ```
 Then go to step 5 (wait).
 
@@ -509,15 +499,13 @@ Only fix comments with the `FIX` verdict. For other verdicts — leave a reply c
 
 In **cloud** mode those replies attach to the bot's existing comments. In **local** mode the findings have no GitHub comment to reply to, so instead **post one summary comment** on the PR recording this round's triage results — the local review is the reviewer of record, so its verdicts must land on the PR. When Codex also ran, attribute each finding to its source (the `Reviewer` column); when `@codex` was not configured, drop that column and the heading's "+ Codex companion".
 
-**Posting the comment is a verified gate, not a soft instruction** — a text "post the comment" is too easy to skip or to satisfy by editing the PR body (`gh pr edit --body`), which is NOT a comment. So: capture the comment id and have `verify-comment.sh` confirm the issue comment actually exists and carries this round's nonce. Local mode has no round nonce yet (step 4 generates one only for cloud pings), so generate it here for the comment marker.
+**Posting the comment is a verified gate, not a soft instruction** — a text "post the comment" is too easy to skip or to satisfy by editing the PR body (`gh pr edit --body`), which is NOT a comment. So: capture the comment id and have `verify-comment.sh` confirm the issue comment actually exists and carries this round's nonce. Use the nonce and start timestamp from step 4 for the local comment marker.
 
 **Reviewer text never crosses into the posting command.** The original reviewer `title`, `claim`, and body are analysis input only. Do not quote, copy, truncate, escape, sanitize, or otherwise transform them for publication. The table's `Finding` cells contain only the triage agent's independently written `public_summary`. This is the security boundary: no reviewer-derived string is ever placed in shell source, a shell variable used for the comment, or a `gh pr comment` argument.
 
 Build the comment directly from agent-authored summaries; no intermediate body file is needed. The nonce is ordinary trusted run data and must remain expanded (an escaped `\$ROUND_NONCE` would land literally and the verifier would return `STALE_NONCE`).
 ```bash
-# Generate (or reuse) the round nonce + start timestamp for the local comment marker.
-ROUND_NONCE="${ROUND_NONCE:-$(uuidgen | tr 'A-Z' 'a-z')}"     # Bash, dangerouslyDisableSandbox: true
-ROUND_START_TS="${ROUND_START_TS:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+: "${ROUND_NONCE:?missing step 4 nonce}" "${ROUND_START_TS:?missing step 4 timestamp}"
 REPO_NWO=$(gh repo view --json nameWithOwner -q .nameWithOwner)
 # Each summary below is written independently by the triage agent. It is NOT sourced from
 # or derived by copying/editing a reviewer title, claim, or body.
