@@ -24,29 +24,35 @@ fetch_prs() {
   if [[ $ids == '[]' && -z ${MERGED_PR:-} ]]; then
     # Author search may lag behind a branch lookup. Never add a foreign PR
     # implicitly, even when it is checked out locally.
-    local current me
-    current=$(gh pr view --json "$fields,state,author") || return 1
-    me=$(gh api user --jq .login) || return 1
-    [[ -n $me ]] || return 1
+    local current me='' no_pr='^no pull requests found for branch "[^"[:cntrl:]]+"$'
+    if current=$(gh pr view --json "$fields,state,author" 2>&1); then
+      current=$(jq -ces 'select(length==1 and (.[0]|type=="object")) | .[0]' <<< "$current") || return 1
+      me=$(gh api user --jq .login) || return 1
+      [[ -n $me ]] || return 1
+    else
+      # Only gh's specific no-PR diagnostic permits list-only discovery.
+      [[ $? == 1 && $current =~ $no_pr ]] || return 1
+      current=null
+    fi
 
     # Author search caps results at 1000. A full response cannot prove
     # completeness, so stop before fetching diffs and require explicit IDs.
     gh pr list --author @me --state open --json "$fields" --jq 'sort_by(.createdAt)' --limit 1000 |
       jq -ces --argjson current "$current" --arg me "$me" '
         select(length==1) | .[0] | select(type=="array" and length<1000)
-        | select($current.state=="OPEN" or $current.state=="CLOSED" or $current.state=="MERGED")
-        | if $current.state=="OPEN" then
+        | if $current==null then .
+          elif $current.state=="OPEN" then
             select($current.author.login | type=="string" and length>0)
             # Either lookup could be stale. Both refs determine stack membership.
             | select(all(.[] | select(.number==$current.number);
                 .baseRefName==$current.baseRefName and .headRefName==$current.headRefName))
             | if $current.author.login==$me and all(.[]; .number!=$current.number)
               then . + [($current | del(.state,.author))] else . end
-          else
+          elif $current.state=="CLOSED" or $current.state=="MERGED" then
             # Search may still list a current PR that has already closed or merged.
             select($current.number | type=="number" and .>0 and floor==.)
             | map(select(.number!=$current.number))
-          end'
+          else empty end'
   else
     local n
     for n in $(jq -r '.[]' <<< "$ids"); do

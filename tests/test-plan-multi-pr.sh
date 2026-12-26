@@ -21,7 +21,7 @@ case "$1 $2" in
   'pr list')
     [[ "$*" == *'--author @me --state open --json number,title,createdAt,headRefName,baseRefName'* ]]
     case $CASE in
-      none|lag_empty) echo '[]' ;;
+      none|lag_empty|no_branch_empty) echo '[]' ;;
       stale_closed|stale_merged) pr 2 | jq -s . ;;
       list_stack) { pr 1; pr 2; } | jq -s '.[1].baseRefName="h1"' ;;
       view_head) { pr 1; pr 2; } | jq -s '.[0].baseRefName="topic"' ;;
@@ -29,14 +29,22 @@ case "$1 $2" in
       lag|foreign|closed) pr 1 | jq -s . ;;
       capped)
         pr 1 | jq --argjson limit "${!#}" '. as $pr | [range(1; ([$limit,1000]|min)+1) | $pr + {number:.}]' ;;
-      outage) exit 1 ;;
+      outage|no_branch_outage) exit 1 ;;
       bad) echo '[{}]' ;;
       *) { pr 1; pr 2; pr 3; } | jq -s . ;;
     esac ;;
   'pr view')
     [[ $CASE != missing ]] || exit 1
     if [[ $3 == --json ]]; then
-      [[ $CASE != unavailable ]] || exit 1
+      case $CASE in
+        no_branch|no_branch_empty|no_branch_outage)
+          echo 'no pull requests found for branch "feature/demo"' >&2
+          exit 1 ;;
+        denied) echo 'HTTP 403: forbidden' >&2; exit 1 ;;
+        ambiguous) echo 'no pull requests found for branch "main": timeout' >&2; exit 1 ;;
+        invalid_view) echo null; exit 0 ;;
+        unavailable) exit 1 ;;
+      esac
       state=OPEN login=me
       case $CASE in
         none|closed|stale_closed) state=CLOSED ;;
@@ -94,7 +102,14 @@ for scenario in view_stack list_stack view_head; do
   check "$scenario" '' '.error=="GH_ERROR"'
   if grep -q '^pr diff ' "$LOG"; then exit 1; fi
 done
-check unavailable '' '.error=="GH_ERROR"'
+check no_branch '' '.order==[3,2,1] and .strategy=="independent"'
+grep -q '^pr list --author @me --state open ' "$LOG"
+check no_branch_empty '[]' '.order==[] and .prs==[]'
+check no_branch_outage '' '.error=="GH_ERROR"'
+for scenario in unavailable denied ambiguous invalid_view; do
+  check "$scenario" '' '.error=="GH_ERROR"'
+  if grep -q '^pr list ' "$LOG"; then exit 1; fi
+done
 check capped '' '.error=="GH_ERROR"'
 if grep -q '^pr diff ' "$LOG"; then exit 1; fi
 check none '' '.prs==[] and .order==[]'
