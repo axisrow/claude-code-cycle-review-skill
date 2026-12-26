@@ -23,7 +23,9 @@ case "$1 $2" in
     case $CASE in
       none|lag_empty) echo '[]' ;;
       stale_closed|stale_merged) pr 2 | jq -s . ;;
-      stale_mixed) { pr 1; pr 2; } | jq -s . ;;
+      list_stack) { pr 1; pr 2; } | jq -s '.[1].baseRefName="h1"' ;;
+      view_head) { pr 1; pr 2; } | jq -s '.[0].baseRefName="topic"' ;;
+      stale_mixed|view_stack) { pr 1; pr 2; } | jq -s . ;;
       lag|foreign|closed) pr 1 | jq -s . ;;
       capped)
         pr 1 | jq --argjson limit "${!#}" '. as $pr | [range(1; ([$limit,1000]|min)+1) | $pr + {number:.}]' ;;
@@ -41,7 +43,11 @@ case "$1 $2" in
         stale_merged|stale_mixed) state=MERGED ;;
         foreign) login=other ;;
       esac
-      pr 2 | jq --arg login "$login" --arg state "$state" '. + {author:{login:$login},state:$state}'
+      pr 2 | jq --arg login "$login" --arg state "$state" --arg scenario "$CASE" '
+        . + {author:{login:$login},state:$state}
+        | if $scenario=="view_stack" then .baseRefName="h1"
+          elif $scenario=="view_head" then .headRefName="topic"
+          else . end'
     else
       pr "$3"
     fi ;;
@@ -84,6 +90,10 @@ check closed '' '.order==[1]'
 check stale_closed '' '.order==[] and .prs==[]'
 check stale_merged '' '.order==[] and .prs==[]'
 check stale_mixed '' '.order==[1] and [.prs[].number]==[1]'
+for scenario in view_stack list_stack view_head; do
+  check "$scenario" '' '.error=="GH_ERROR"'
+  if grep -q '^pr diff ' "$LOG"; then exit 1; fi
+done
 check unavailable '' '.error=="GH_ERROR"'
 check capped '' '.error=="GH_ERROR"'
 if grep -q '^pr diff ' "$LOG"; then exit 1; fi

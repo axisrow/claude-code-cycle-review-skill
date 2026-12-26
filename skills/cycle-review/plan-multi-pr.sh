@@ -37,6 +37,9 @@ fetch_prs() {
         | select($current.state=="OPEN" or $current.state=="CLOSED" or $current.state=="MERGED")
         | if $current.state=="OPEN" then
             select($current.author.login | type=="string" and length>0)
+            # Either lookup could be stale. Both refs determine stack membership.
+            | select(all(.[] | select(.number==$current.number);
+                .baseRefName==$current.baseRefName and .headRefName==$current.headRefName))
             | if $current.author.login==$me and all(.[]; .number!=$current.number)
               then . + [($current | del(.state,.author))] else . end
           else
