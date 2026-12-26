@@ -45,6 +45,19 @@ check incomplete '{"result":{"findings":[
   {"file":"a","title":"A","severity":"low","body":"a"},
   {"file":"a","title":"A","severity":"low","body":"a"}
 ]}}' 'length == 2'
+check nullable '{"result":{"findings":[
+  {"title":"A","body":"b","severity":"low","recommendation":null,"file":null,"line_start":null}
+]}}' 'length == 1 and .[0].claim == "b" and .[0].path == null and .[0].line == null'
+
+# jq join would otherwise turn a boolean into reviewer prose.
+for fields in '{"recommendation":true}' '{"file":{}}' '{"line_start":[]}' '{"line_start":1.5}'; do
+  input=$(jq -cn --argjson fields "$fields"     '{result:{findings:[({title:"A",body:"b",severity:"high"} + $fields)]}}')
+  actual=$(bash "$script" <<<"$input" 2>/dev/null)
+  if [[ $actual != ERROR ]]; then
+    echo "FAIL invalid fields $fields: $actual" >&2
+    exit 1
+  fi
+done
 for bad in '' 'invalid' '{} {}' '{"result":{"findings":[{}]}}' '{"result":{}}'; do
   [[ $(bash "$script" <<<"$bad" 2>/dev/null) == ERROR ]]
 done
