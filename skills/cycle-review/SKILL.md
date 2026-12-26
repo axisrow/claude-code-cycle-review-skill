@@ -705,6 +705,11 @@ If the same CI check fails more than 2 times after fixes — notify the user and
 
 **The cycle never runs this step on its own — both modes are review-only on merge (0.5.2).** This is a recipe for when the user explicitly asks to merge a reviewed PR (e.g. after step 10 reported green CI). It consumes the review-binding record written at step 6's terminal-success transition and merges **only the reviewed head** with GitHub CLI's atomic expected-head guard. Do not walk into this step from the cycle — it is reached only by an explicit user request.
 
+**Keep both merge checks where the base branch requires `cycle-review/verified`.** Neither replaces the other.
+
+- **GitHub** blocks merges subject to that rule until the current head passes the required check, even when someone merges outside the skill. The status alone does not establish who opened the PR or which base was reviewed.
+- **The skill** checks the step 6 record before requesting a merge, even with a green status. It verifies the head, base ref and base SHA in both modes, plus the author in local mode (own PRs only). Keep `--match-head-commit` so GitHub rejects a head change between this check and the merge.
+
 Load the record, re-read the live PR, and require that **author, head, base-ref, and base-sha all still match the record** — then merge. Any mismatch means the reviewed snapshot is no longer the PR in front of you → stop and re-review, do **not** refresh the stored values, and do **not** retry without the guard. (The record can only exist if the silence gate already passed — step 6 writes it solely from the terminal-success transition — so its presence is proof every configured reviewer answered that round.)
 ```bash
 REPO_NWO=$(gh repo view --json nameWithOwner -q .nameWithOwner)            # Bash, dangerouslyDisableSandbox: true
