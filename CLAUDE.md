@@ -15,6 +15,7 @@ skills/cycle-review/SKILL.md          # skill definition
 skills/cycle-review/wait-for-reviews.sh  # unified reviewer-wait driver (step 5)
 skills/cycle-review/verify-comment.sh    # local triage-summary comment gate (step 6)
 skills/cycle-review/resolve-companion.sh # Codex companion path resolver (steps 0.2 + 4.1)
+skills/cycle-review/detect-codex-fork.sh # Codex dev-mode detection (steps 0.2 + 4.1)
 tests/                                   # bash tests, one per script
 ```
 
