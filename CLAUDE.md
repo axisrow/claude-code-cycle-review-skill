@@ -12,6 +12,8 @@ Claude Code plugin providing the `/cycle-review` skill — an automated PR revie
 ```
 .claude-plugin/plugin.json            # plugin manifest
 skills/cycle-review/SKILL.md          # skill definition
+skills/cycle-review/cycle-counter.sh  # persistent per-PR cycle and re-review limits
+tests/test-cycle-counter.sh           # offline counter tests
 skills/cycle-review/wait-for-reviews.sh  # unified reviewer-wait driver (step 5)
 ```
 
