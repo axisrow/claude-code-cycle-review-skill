@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script=${1:-skills/cycle-review/plan-multi-pr.sh}
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+export PATH="$tmp:$PATH" LOG="$tmp/log"
+cat > "$tmp/gh" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+echo "$*" >> "$LOG"
+pr() {
+  local base=trunk
+  case "$CASE:$1" in
+    stack:2) base=h1 ;;
+    indirect:2) base=release ;;
+  esac
+  printf '{"number":%d,"title":"Title %d","createdAt":"2026-01-0%dT00:00:00Z","headRefName":"h%d","baseRefName":"%s"}\n' "$1" "$1" "$((4-$1))" "$1" "$base"
+}
+case "$1 $2" in
+  'pr list')
+    [[ "$*" == *'--author @me --state open --json number,title,createdAt,headRefName,baseRefName'* ]]
+    case $CASE in
+      none) echo '[]' ;;
+      outage) exit 1 ;;
+      bad) echo '[{}]' ;;
+      full)
+        if [[ $* == *'--limit 100' ]]; then jq -n '[range(100)]'
+        else pr 1 | jq -s .; fi ;;
+      *) { pr 1; pr 2; pr 3; } | jq -s . ;;
+    esac ;;
+  'pr view')
+    [[ $CASE != missing ]] || exit 1
+    pr "$3" ;;
+  'pr diff')
+    [[ $4 == --name-only && $CASE != single ]]
+    echo "unique-$3"
+    if [[ $CASE == files && $3 != 2 ]]; then echo 'shared file[*]'; fi
+    if [[ $CASE == broken && $3 == 2 ]]; then exit 1; fi ;;
+  *) exit 1 ;;
+esac
+STUB
+chmod +x "$tmp/gh"
+
+check() {
+  local out
+  : > "$LOG"
+  out=$(CASE=$1 EXPLICIT_PRS=$2 MERGED_PR=${4:-} bash "$script")
+  if [[ -z $out || $out == *$'\n'* ]] || ! jq -e "$3" <<< "$out" >/dev/null; then
+    echo "FAIL $1: $out"
+    exit 1
+  fi
+}
+check single '[2]' '.order==[2] and .overlaps==[] and .strategy=="independent"'
+[[ $(wc -l < "$LOG") == 1 ]]
+check auto '' '.order==[3,2,1] and .prs[0].title=="Title 3" and .strategy=="independent" and .overlaps==[]'
+[[ $(grep -c "^pr diff " "$LOG") == 3 ]]
+check files '[1,2,3,1]' '.order==[3,2,1] and .strategy=="sequential" and .overlaps==[{a:3,b:1,reason:"files"}] and (.note|contains("overlapping"))'
+! grep -q '^pr list' "$LOG" || exit 1
+check stack '[1,2]' '.overlaps==[{a:2,b:1,reason:"stack"}]'
+check indirect '[1,2]' '.overlaps==[{a:2,b:1,reason:"indirect-stack"}]'
+check files '[3,2,1]' '.order==[2,1] and .strategy=="independent" and .overlaps==[]' 3
+if grep -Eq '^pr (view|diff) 3 ' "$LOG"; then exit 1; fi
+check single '[1]' '.order==[]' 1
+[[ ! -s $LOG ]]
+check full '' '.order==[1]'
+[[ $(grep -c "^pr list " "$LOG") == 2 ]]
+check none '' '.prs==[] and .order==[]'
+for case_name in broken outage bad; do check "$case_name" '' '.error=="GH_ERROR"'; done
+check missing '[1]' '.error=="GH_ERROR"'
+check invalid '["--help"]' '.error=="INVALID_INPUT"'
+[[ ! -s $LOG ]]
+echo 'OK: multi-PR planning'
