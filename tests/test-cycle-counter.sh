@@ -35,7 +35,16 @@ state 1 2 CMD=read
 state 2 0 CMD=increment-cycle
 state 3 0 CMD=increment-cycle
 state 3 0 CMD=increment-cycle
-state 0 0 PR=42 CMD=reset
+# PR 42 has stale state when the queue advances from PR 41. Follow the
+# documented handoff: only step 3 initializes a fresh run before review.
+state 1 0 PR=42 CMD=increment-cycle
+state 2 0 PR=42 CMD=increment-cycle
+skill="$(dirname "$SCRIPT")/SKILL.md"
+if sed -n '/^If a multi-PR queue/,/^$/p' "$skill" | grep -q 'return to step 3 with the next PR'; then
+  sed -n '/^### 3[.]/,/^### 4[.]/p' "$skill" | grep -q 'CMD=reset'
+  state 0 0 PR=42 CMD=reset
+fi
+state 1 0 PR=42 CMD=increment-cycle
 state 3 0 CMD=read
 state 0 0 CMD=reset
 state 0 0 CMD=read

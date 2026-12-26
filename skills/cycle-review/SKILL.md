@@ -727,7 +727,7 @@ rm -f "$STATE_FILE" "$STATE_FILE.tmp"
 If a multi-PR queue was built in step 2 and the user has merged a PR (via this recipe or manually):
 - pop the merged PR from the queue;
 - recompute the file-overlap map for the remaining PRs (the codebase changed after the merge);
-- return to step 4 with the next PR.
+- return to step 3 with the next PR to reset its counters and check completeness before requesting review.
 
 ## Important
 - **Built-in review mechanics are vendor-supported — don't redesign them.** Claude Code's built-in `/review` and the codex companion's `review`/`adversarial-review` are maintained by their vendors (Anthropic / the codex-fork maintainer). The skill **consumes** their findings and triages them like any reviewer comment — it does **not** alter, override, or re-implement how those reviewers work, what they flag, or how confident they are. If a vendor reviewer's behavior needs changing, that's an upstream issue (e.g. codex-plugin-cc), not a cycle-review change. The TDD/mutation verification in step 6 is *our triage tool*, applied to the findings we receive — never a prescription for how the vendor reviewers should behave.
