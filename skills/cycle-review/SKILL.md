@@ -400,17 +400,12 @@ Any mismatch before an invoke → do **not** invoke that reviewer; discard the r
 
 6. **Merge** the Codex-mapped findings with the `/review` findings into one list. De-dup obvious overlaps by `path`+`line`+gist (keep the higher severity; note both reviewers flagged it). This merged list is the local "comment set" carried into step 6.
 
-7. **Persist this round's merged findings to a per-run file in the OS temp dir** (so step 9 can re-read findings from EVERY prior round — `/review`'s output lives only in chat and is otherwise lost once the conversation moves on, and Codex's JSON stdout is ephemeral). Use `${TMPDIR:-/tmp}/cycle-review/` (OS-standard temp — macOS `$TMPDIR`, Linux `/tmp`; these are ephemeral run artifacts, not user config). After the merge above, write the merged findings to `${TMPDIR:-/tmp}/cycle-review/<PR>-round<N>.json` where `<PR>` is the PR number and `<N>` is the current cycle number (1/2/3 — same counter the step-6 finalize gate tracks). Build it with `jq -n` so the JSON is always well-formed; one object per round:
-   ```json
-   {
-     "pr": <PR>, "round": <N>, "timestamp": "<ISO 8601 from date -u +%Y-%m-%dT%H:%M:%SZ>",
-     "findings": [
-       {"reviewer": "claude", "path": "<path>", "line": <int>, "title": "<title>", "claim": "<claim>", "severity": "minor"},
-       {"reviewer": "codex",  "path": "<path>", "line": <int>, "title": "<title>", "claim": "<claim>", "severity": "<critical|minor>"}
-     ]
-   }
+7. **Persist this round's merged findings** so later steps can recover both reviewers' work. Build `FINDINGS` as a JSON array with `jq`, passing reviewer text as data. Keep `reviewer` (claude/codex), `path`, `line`, `title`, `claim`, and `severity`. Assign each finding a unique string `id` across rounds and preserve it through triage. Use the current cycle number as `ROUND`.
+
+   ```bash
+   CMD=write PR="$PR" ROUND="$ROUND" FINDINGS="$FINDINGS" bash "<path-to-skill-dir>/round-findings-store.sh"
    ```
-   `mkdir -p "${TMPDIR:-/tmp}/cycle-review/"`. Tag every finding with its `reviewer` (`claude` for `/review`, `codex` for Codex) so step 9 and the step-6 summary can attribute. Do NOT clean these files up at the end of the run — they are how step 9 reconstructs prior rounds; if a re-run repeats a round number, overwrite that file in place (the latest triage of round N wins). (Config stays at `~/.claude/cycle-review/config.json` — only run artifacts move to temp.)
+   Require `OK <path>`. The helper replaces `${TMPDIR:-/tmp}/cycle-review/<PR>-round<N>.json` with `{pr,round,timestamp,findings}`. Keep these files for the final summary. For every store call, inspect stdout and stop on `ERROR` or unexpected output even when exit status is zero.
 
 These merged findings are the local equivalent of "reviewer comments" — carry them straight into step 6's triage. Step 6 still assigns the `FIX`/`SKIP`/… verdicts and is the single place merge-readiness is decided; it re-verifies every claim there. Codex's findings are **not** exempt from claim-verification — treat a Codex `claim` exactly like a bot comment that may hallucinate. Skip step 5 entirely in local mode and go to step 6.
 
@@ -498,6 +493,8 @@ Launch a **triage** subagent (Agent tool — this is the triage engine, distinct
 - For every result, write a separate `public_summary`: a neutral, one-line interpretation of the verified issue in the triage agent's own words. It is new agent-authored text, not a quote, excerpt, truncation, sanitization, or lightly edited version of the reviewer-provided `title`, `claim`, or body. Reviewer text remains analysis input only. Never copy reviewer-derived text into `public_summary`, even when the source looks harmless.
 
 Triage is still where each gets a `FIX`/`SKIP`/… verdict and where merge-readiness is decided. Treat each finding exactly like a reviewer comment. Codex findings carry `reviewer: codex` and are claim-verified here exactly like bot comments — do not trust Codex's `claim` at face value. `/review` is a single-pass review with NO upstream confidence filtering, so verify each `/review` claim here just as rigorously (LLM reviews hallucinate: non-existent functions, wrong line numbers).
+
+**Local mode:** After triage, repeat the step 4.7 write with the full array including each finding's `verdict`, even for a clean round. Mark reasonable non-blocking suggestions as `SKIP` (the store also accepts `NICE_TO_HAVE` for explicitly deferred suggestions). Preserve all verdicts for the roll-up.
 
 Only fix comments with the `FIX` verdict. For other verdicts — leave a reply comment on the PR with an explanation:
 - `ALREADY_FIXED` — specify which commit already addressed the issue
@@ -619,7 +616,13 @@ For **each** `FIX` verdict, in turn:
 
 Right after every `FIX` is fixed (and only if this round had at least one `FIX` — a fully clean round has nothing pending here, see step 9), apply the minor findings accumulated across earlier rounds **in this same commit/push**, so cosmetic cleanup never trails behind a clean round and never triggers an extra review round on its own:
 
-1. **Gather the minor findings from EVERY previous review round, not just the last one (including this round's own non-`FIX` verdicts).** Re-read all findings across the whole PR history — **cloud**: all three GitHub surfaces (issue comments, PR reviews, inline review comments — same fetch as step 6); **local**: read each prior round's **per-run findings file** written in step 4.7 (each round's merged `/review` + Codex findings persisted at `${TMPDIR:-/tmp}/cycle-review/<PR>-round<N>.json`), plus any human comments on the PR. For both `/review` and Codex, read only those per-run files — neither is persisted anywhere else. Collect every finding that is real and actionable but was not a `FIX`:
+1. **Gather the minor findings from EVERY previous review round, not just the last one (including this round's own non-`FIX` verdicts).** Re-read all findings across the whole PR history — **cloud**: all three GitHub surfaces (issue comments, PR reviews, inline review comments — same fetch as step 6); **local**: combine human comments with the deferred array from the store (require JSON, keep all raw round files for the summary):
+
+   ```bash
+   CMD=read-all PR="$PR" EXCLUDE_IDS='[]' bash "<path-to-skill-dir>/round-findings-store.sh"
+   ```
+
+   The store keeps the first eligible finding per path and line in numeric round order and leaves unlocated findings separate. Record the IDs you apply for step 9. Collect every finding that is real and actionable but was not a `FIX`:
    - all `SKIP` (genuine cosmetic/style/naming/minor-improvement findings), and
    - any reasonable nice-to-have the reviewers suggested (e.g. "add a clarifying comment", "rename for clarity", "tidy this helper", "add a migration note") — even when previously deferred as non-blocking.
 
@@ -645,7 +648,7 @@ Reached only on the **final cycle** — when a round has no `FIX` verdicts (step
 
 **Ownership-aware.** Applying any edit here (and running the test suite/linter) is **only for a PR you own** (`OWN_PR=true`). For a **foreign PR** (`OWN_PR=false`), this step is a **no-op**: do not edit the PR or run its tests/linter locally — any remaining `SKIP`/nice-to-have findings are surfaced to the user and the bots, not applied on your machine.
 
-1. **Re-check for any still-unapplied minor finding**, using the exact same gather-and-dedup procedure as step 7's deferred-findings pass (same sources, same include/exclude list, same de-dup by `path`+`line`/gist) — but this time also excluding anything step 7 already applied earlier in this cycle. Two outcomes:
+1. **Re-check for any still-unapplied minor finding**, using the exact same gather-and-dedup procedure as step 7's deferred-findings pass (same sources, same include/exclude list, same de-dup by `path`+`line`/gist) — but this time also excluding anything step 7 already applied earlier in this cycle. For local mode repeat step 7’s `CMD=read-all` call with `EXCLUDE_IDS="$APPLIED_IDS"` (JSON array of IDs applied this cycle, default `[]`). Still check gist and later fixes yourself. Two outcomes:
    - **Nothing left (expected case)** — this step is a **no-op**: no commit, no push, the review-binding record stays intact. Tell the user plainly, e.g. "Deferred minor findings were already applied in step 7 of this cycle — nothing left to clean up." Skip straight to the summary post below, then step 10.
    - **Something is still there (only possible when this round had zero `FIX`, so step 7 never ran)** — apply it now, following the same rules step 7 uses:
      2. **Apply all of them.** Make the edits, keeping each change minimal and faithful to the reviewer's intent. If a suggested change would be risky, change behavior, or contradicts the repo's conventions, do NOT force it — leave a short reply explaining why it was left out (this is the only thing that may remain unfixed).
