@@ -18,6 +18,20 @@ expect() {
   fi
 }
 
+# Compare the helper with the four original step 0 queries on the same fixture.
+check_read() {
+  local actual query expected value
+  actual=$(CMD=read bash "$script")
+  for query in '.reviewers[]' '.mode // "cloud"' '.codex_model // empty' '.codex_effort // empty'; do
+    expected=$(jq -r "$query" "$file")
+    value=$(jq -r "${query%% //*}" <<<"$actual")
+    if [[ "$value" != "$expected" ]]; then
+      echo "FAIL read differs from jq for $query" >&2
+      exit 1
+    fi
+  done
+}
+
 expect NEEDS_ONBOARDING CMD=check
 expect '{"error":"invalid config"}' CMD=read
 expect OK CMD=write REVIEWERS='["@claude","@codex"]' MODE=cloud
@@ -32,13 +46,24 @@ done
 
 printf '%s\n' '{"version":1,"reviewers":["@claude"]}' > "$file"
 expect CONFIGURED CMD=check
+check_read
 expect '{"reviewers":["@claude"],"mode":"cloud","codex_model":"","codex_effort":""}' CMD=read
 printf '%s\n' '{"version":2,"reviewers":["@codex"],"mode":"local"}' > "$file"
 expect CONFIGURED CMD=check
+check_read
 expect '{"reviewers":["@codex"],"mode":"local","codex_model":"","codex_effort":""}' CMD=read
+
+# Each dev setting is optional. Reconfiguring must also remove stale settings.
+expect OK CMD=write REVIEWERS='["@codex"]' MODE=local CODEX_MODEL=sol
+jq -e '.codex_model == "sol" and (has("codex_effort") | not)' "$file" >/dev/null
+check_read
+expect OK CMD=write REVIEWERS='["@codex"]' MODE=local CODEX_EFFORT=high
+jq -e '.codex_effort == "high" and (has("codex_model") | not)' "$file" >/dev/null
+check_read
 
 expect OK CMD=write REVIEWERS='["@codex"]' MODE=local CODEX_MODEL=sol CODEX_EFFORT=xhigh
 expect CONFIGURED CMD=check
+check_read
 full='{"reviewers":["@codex"],"mode":"local","codex_model":"sol","codex_effort":"xhigh"}'
 expect "$full" CMD=read
 jq -e --argjson full "$full" '. == ($full + {version:3})' "$file" >/dev/null
