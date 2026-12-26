@@ -58,13 +58,11 @@ If a **codex-fork** is the installed codex plugin (the resolved plugin's `versio
 
 **Flow:**
 
-1. Decide whether onboarding is needed. It is needed when `onboard`, `--onboard`, or `--reconfigure` was passed OR the config is missing/invalid. Detect a valid config with (note: `mode`, `codex_model`, `codex_effort` are NOT required for validity — a v1/v2 config without them stays valid):
+1. Decide whether onboarding is needed. It is needed when `onboard`, `--onboard`, or `--reconfigure` was passed OR the config is missing/invalid. Explicit onboarding always wins. Otherwise run the helper beside this SKILL.md:
    ```bash
-   CONFIG_FILE="$HOME/.claude/cycle-review/config.json"
-   jq -e '.reviewers | type == "array" and length > 0' "$CONFIG_FILE" >/dev/null 2>&1 \
-     && echo CONFIGURED || echo NEEDS_ONBOARDING
+   CMD=check bash "<path-to-skill-dir>/cycle-review-config.sh"
    ```
-   `CONFIGURED` → read the reviewers and mode (the read commands below) and skip to step 1. `NEEDS_ONBOARDING` (missing file, malformed JSON, or empty `reviewers`) → run onboarding.
+   On `CONFIGURED`, skip to 0.6. On `NEEDS_ONBOARDING` (missing or malformed config, missing or empty reviewers array), continue with 0.2. Stop on errors or unexpected output from the helper throughout this step.
 
 2. **Detect dev mode (codex-fork).** Run the companion resolver from step 4.1, then read the resolved plugin's **`version`** from its `plugin.json` — not the companion's file path. A path-based check (`*-fork/*`) only holds for the marketplace cache layout (`.../codex-fork/1.0.6-fork.6/...`); a manual dev symlink (e.g. `CYCLE_REVIEW_CODEX_COMPANION_PATH` pointing at `~/.claude/skills/codex/scripts/...`) can resolve to the same fork build at a path with no `-fork/` segment at all, so the path check silently misses it and dev mode never turns on. The plugin's own `version` field is authoritative regardless of where the checkout lives:
    ```bash
@@ -93,26 +91,17 @@ If a **codex-fork** is the installed codex plugin (the resolved plugin's `versio
 
    Skip this call entirely when `CODEX_FORK=false` — config gets no `codex_model`/`codex_effort`. (Values are validated by the companion itself; the skill just forwards them. A bad value surfaces as a companion stderr error → step 6 fail-closed.)
 
-5. **Persist the choice.** Build the file with `jq -n` so the JSON is always well-formed (never hand-concatenate strings). Base for "both reviewers, cloud default":
+5. **Persist the choice.** Pass the selected handles as a JSON array and the default mode. Set both Codex variables to empty strings unless dev mode was detected, in which case use the answers from 0.4. Example for both reviewers and cloud mode without dev settings:
    ```bash
-   CONFIG_DIR="$HOME/.claude/cycle-review"
-   CONFIG_FILE="$CONFIG_DIR/config.json"
-   mkdir -p "$CONFIG_DIR"
-   jq -n '{reviewers: ["@claude", "@codex"], mode: "cloud", version: 3}' > "$CONFIG_FILE"
+   CMD=write REVIEWERS='["@claude","@codex"]' MODE=cloud CODEX_MODEL='' CODEX_EFFORT='' bash "<path-to-skill-dir>/cycle-review-config.sh"
    ```
-   Then, **only under dev mode**, add the two fields (example `sol`/`xhigh`):
-   ```bash
-   jq '. + {codex_model: "sol", codex_effort: "xhigh"}' "$CONFIG_FILE" > "$CONFIG_FILE.tmp" && mv "$CONFIG_FILE.tmp" "$CONFIG_FILE"
-   ```
-   For a single reviewer, pass a one-element array (`["@claude"]` or `["@codex"]`); for a local default, set `mode: "local"`. Confirm to the user what was saved and where (and whether dev mode was detected).
+   Only on `OK`, confirm what was saved and where, including whether dev mode was detected. On `ERROR <reason>`, report the reason and stop.
 
 6. **Read the active config** (always, whether freshly onboarded or already configured):
    ```bash
-   jq -r '.reviewers[]' "$HOME/.claude/cycle-review/config.json"          # reviewers, one per line (cloud mode)
-   jq -r '.mode // "cloud"' "$HOME/.claude/cycle-review/config.json"      # default mode; "cloud" when absent (v1 config)
-   jq -r '.codex_model // empty' "$HOME/.claude/cycle-review/config.json" # dev mode only; empty when absent
-   jq -r '.codex_effort // empty' "$HOME/.claude/cycle-review/config.json"# dev mode only; empty when absent
+   CMD=read bash "<path-to-skill-dir>/cycle-review-config.sh"
    ```
+   Use the returned JSON object's `reviewers`, `mode` (defaults to `cloud`), `codex_model` and `codex_effort` (default to empty strings). Stop if the object contains `error`.
 
 ### 1. Resolve the active review mode
 
@@ -336,8 +325,10 @@ Any mismatch before an invoke → do **not** invoke that reviewer; discard the r
          case "$COMPANION" in *-fork/*) CODEX_FORK=true;; esac  # fallback: plugin.json unreadable
        fi
      fi
-     CODEX_MODEL=$(jq -r '.codex_model // empty' "$HOME/.claude/cycle-review/config.json" 2>/dev/null)
-     CODEX_EFFORT=$(jq -r '.codex_effort // empty' "$HOME/.claude/cycle-review/config.json" 2>/dev/null)
+     CONFIG=$(CMD=read bash "<path-to-skill-dir>/cycle-review-config.sh")
+     jq -e '.reviewers | length > 0' <<<"$CONFIG" >/dev/null || { echo "Invalid cycle-review config" >&2; exit 1; }
+     CODEX_MODEL=$(jq -r '.codex_model' <<<"$CONFIG")
+     CODEX_EFFORT=$(jq -r '.codex_effort' <<<"$CONFIG")
      CODEX_FLAGS=""
      if [ "$CODEX_FORK" = true ]; then
        [ -n "$RUN_MODEL" ]  && CODEX_MODEL="$RUN_MODEL"     # per-run override from step 1
