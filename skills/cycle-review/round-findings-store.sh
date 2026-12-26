@@ -32,12 +32,13 @@ case ${CMD:-} in
     printf 'OK %s\n' "$path"
     ;;
   read-all)
+    [[ -d "${TMPDIR:-/tmp}" && -x "${TMPDIR:-/tmp}" ]] || error 'invalid directory'
     shopt -s nullglob
     # Check each input separately so a truncated file cannot look like zero findings.
     gather() {
       local path n
       for path in "$dir/$PR"-round*.json; do
-        n=${path##*-round}
+        n=${path#"$dir/$PR-round"}
         [[ ${n%.json} =~ ^[1-9][0-9]*$ ]] || continue
         [[ -f "$path" && ! -L "$path" ]] || return 1
         jq -ecs --argjson n "${n%.json}" '
