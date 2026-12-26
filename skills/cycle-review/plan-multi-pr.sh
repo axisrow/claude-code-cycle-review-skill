@@ -39,7 +39,11 @@ fetch_prs() {
             select($current.author.login | type=="string" and length>0)
             | if $current.author.login==$me and all(.[]; .number!=$current.number)
               then . + [($current | del(.state,.author))] else . end
-          else . end'
+          else
+            # Search may still list a current PR that has already closed or merged.
+            select($current.number | type=="number" and .>0 and floor==.)
+            | map(select(.number!=$current.number))
+          end'
   else
     local n
     for n in $(jq -r '.[]' <<< "$ids"); do

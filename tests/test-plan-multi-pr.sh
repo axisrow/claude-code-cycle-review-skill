@@ -22,6 +22,8 @@ case "$1 $2" in
     [[ "$*" == *'--author @me --state open --json number,title,createdAt,headRefName,baseRefName'* ]]
     case $CASE in
       none|lag_empty) echo '[]' ;;
+      stale_closed|stale_merged) pr 2 | jq -s . ;;
+      stale_mixed) { pr 1; pr 2; } | jq -s . ;;
       lag|foreign|closed) pr 1 | jq -s . ;;
       capped)
         pr 1 | jq --argjson limit "${!#}" '. as $pr | [range(1; ([$limit,1000]|min)+1) | $pr + {number:.}]' ;;
@@ -35,7 +37,8 @@ case "$1 $2" in
       [[ $CASE != unavailable ]] || exit 1
       state=OPEN login=me
       case $CASE in
-        none|closed) state=CLOSED ;;
+        none|closed|stale_closed) state=CLOSED ;;
+        stale_merged|stale_mixed) state=MERGED ;;
         foreign) login=other ;;
       esac
       pr 2 | jq --arg login "$login" --arg state "$state" '. + {author:{login:$login},state:$state}'
@@ -78,6 +81,9 @@ check lag '' '.order==[2,1] and (.prs[0]|has("author")|not)'
 check lag_empty '' '.order==[2]'
 check foreign '' '.order==[1]'
 check closed '' '.order==[1]'
+check stale_closed '' '.order==[] and .prs==[]'
+check stale_merged '' '.order==[] and .prs==[]'
+check stale_mixed '' '.order==[1] and [.prs[].number]==[1]'
 check unavailable '' '.error=="GH_ERROR"'
 check capped '' '.error=="GH_ERROR"'
 if grep -q '^pr diff ' "$LOG"; then exit 1; fi
