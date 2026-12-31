@@ -4,8 +4,8 @@
 
 Automated PR review cycle for Claude Code, with **two review modes**:
 
-- **Cloud** (default) — pings the GitHub review bots you have (`@claude`, `@codex`, or both), waits for them to post on the PR, triages their comments, fixes, and runs autonomously through CI and squash-merge.
-- **Local** — reviews with the buit-in `/review` comand that reads the PR diff directly (no bot ping, no waiting on GitHub). The `/review` always runs; when `@codex` is in your reviewers list, **Codex also reviews locally** via its companion script (run in parallel, findings merged before triage). It records each round's verdicts as a PR comment, fixes, commits, and pushes — but is **review-only on merge**: it never merges on its own; you trigger the merge when you're ready. If `@codex` is configured but Codex isn't installed/logged in, local mode stops and asks you to `codex login` rather than silently reviewing with Claude alone (fail-closed).
+- **Cloud** (default) — requests reviews from your configured GitHub bots, triages their comments, applies fixes and watches CI.
+- **Local** — reviews with the built-in `/review` command that reads the PR diff directly (no bot ping, no waiting on GitHub). The `/review` always runs; when `@codex` is in your reviewers list, **Codex also reviews locally** via its companion script (run in parallel, findings merged before triage). It records each round's verdicts as a PR comment, fixes, commits, and pushes — but is **review-only on merge**: it never merges on its own; you trigger the merge when you're ready. If `@codex` is configured but Codex isn't installed/logged in, local mode stops and asks you to `codex login` rather than silently reviewing with Claude alone (fail-closed).
 
 On first run it asks which review bots you have and your default mode. It also plans a merge strategy when several PRs are open, verifies each PR implements its linked issue 100% before review, intelligently triages reviewer comments (from bots and humans), applies fixes, and repeats until approval.
 
@@ -47,7 +47,7 @@ A leading `local` or `cloud` token (also `--local` / `--cloud`) forces that mode
 On **first run** the skill asks two things and stores them globally (once per user):
 
 1. **Which review bots you have** — `@claude`, `@codex`, or both (used by cloud mode).
-2. **Your default review mode** — `cloud` (ping GitHub bots, autonomous through merge) or `local` (in-process Claude subagent, never auto-merges).
+2. **Default mode** — `cloud` (GitHub bots) or `local` (built-in `/review` with optional Codex).
 
 ```
 ~/.claude/cycle-review/config.json
@@ -93,7 +93,7 @@ Why up front: review bots judge whether the *code* is correct, not whether it's 
 
 **Cloud:** pings **all configured reviewers in a single comment** — the body starts with every configured mention (`@claude @codex` when both are on, or just one), asking them to focus on critical issues only (bugs, security, logic errors, data loss, performance). Cosmetic nitpicks are explicitly discouraged.
 
-**Local:** spawns an in-process **Claude subagent** (Agent tool) that reads `gh pr diff` and the current contents of the touched files, reviews to the same critical-only bar, verifies each claim against the real code, and returns structured findings. When `@codex` is configured, it *also* runs Codex locally in parallel — its companion script reviews the PR diff (`adversarial-review --base <PR base>`) in the background while the subagent works, and both sets of findings are merged before triage (Codex's claims are re-verified in triage, not trusted). No bot is pinged and there's no GitHub wait — step 3 is skipped and the findings go straight to triage (step 4). If `@codex` is configured but Codex is unavailable, local mode stops (fail-closed) and asks you to `codex login`.
+**Local** runs `/review` and, if configured, the Codex companion in parallel. It combines findings before triage.
 
 ### 3. Wait for reviewer response *(cloud mode only)*
 
@@ -116,43 +116,35 @@ Collects comments from **all reviewers** (bot and human) — both issue comments
 | `ALREADY_FIXED` | Reply with the commit that addressed it |
 | `SKIP` | Reply explaining it's cosmetic |
 | `IRRELEVANT` | Reply noting it doesn't relate to the PR |
-| `CONFLICTING` | Quote the contradicting comment, ask for clarification |
+| `CONFLICTING` | Describe the conflict and request clarification |
 | `HALLUCINATION` | Reply with evidence from the codebase disproving the claim |
 
 In **local** mode the subagent findings have no GitHub comment to reply to, so each round the skill posts **one triage-summary comment** on the PR recording the verdicts — the local review is the reviewer of record.
 
-When no `FIX` verdicts remain, this is the **final cycle** — the skill does not require an explicit `APPROVED` review state, since bot reviewers rarely emit it. It posts replies (cloud) or the summary (local) for the non-`FIX` comments and moves on to the final cleanup pass (step 6.5). After cleanup, **cloud** proceeds to CI and merge; **local** stops and reports — it does not auto-merge.
+Local triage and both modes’ final summaries use the Write tool to save JSON. `post-summary.sh` renders Markdown and sends it via `gh pr comment --body-file -`. Reviewer titles, claims and bodies stay private. Findings and agent summaries never enter shell source. Local fixes require `verify-comment.sh` to confirm the comment ID, nonce and timestamp.
 
 **Hard cap of 3 cycles.** A cycle is one review-request → triage → fix round. If a 3rd cycle still surfaces `FIX` verdicts, the skill stops instead of looping a 4th time — three rounds with findings still open means the PR isn't converging. It hands back to you with a summary of the still-open findings and a suggestion to narrow scope: move some out of scope into a follow-up issue/PR so the core change can merge, or rethink the approach. The cap only triggers when findings persist; a clean 1st or 2nd round finalizes normally.
 
 ### 5. Fix issues
 
-Applies fixes for `FIX` verdicts only. Runs linter and tests before proceeding.
+Apply verified `FIX` items and outstanding minor findings from all rounds together. Run lint and tests.
 
 ### 6. Commit & push
 
 Conventional commit message, push to remote, return to step 2.
 
-### 6.5. Final cleanup pass (last cycle)
+### Final checks and handoff
 
-Reached only on the final cycle — when a round has no `FIX` verdicts. Since there's no review round after this one, the skill spends one pass applying **all the minor findings deferred across every previous round** (not just the last): every genuine `SKIP` cosmetic/style/naming nitpick plus any reasonable nice-to-have suggestion the reviewers made. It excludes the verdicts with nothing to fix (`HALLUCINATION` / `IRRELEVANT` / `CONFLICTING` / `ALREADY_FIXED`), de-dups findings that recurred across rounds, lints + tests, commits the cleanup, and proceeds straight to CI — **without** requesting another review. A PR that never accrued any minor findings makes this a no-op.
+Once every configured reviewer has answered and no `FIX` or `UNVERIFIED` remains, check for leftover minor items and post the all-cycle summary. Any additional commit, including a CI fix, requires fresh review.
 
-### 7. Check CI before merge *(cloud mode only)*
-
-Uses `gh pr checks --watch` to wait for all checks to finish. If any check fails — reads the failed run's logs, fixes the cause, commits the fix, and re-checks (back to this step). Stops after 2 failed attempts on the same check. Local mode never reaches this step.
-
-### 8. Finalize *(cloud mode only)*
-
-**Cloud:** when approved with no outstanding comments and CI green — squash-merge and clean up the branch. If a multi-PR queue is active, recompute overlaps and continue with the next PR.
-
-**Local:** does **not** merge — it's review-only on merge by design. After the cleanup pass it stops and reports what was fixed; you trigger the merge yourself when ready.
+As in 0.5.3, both modes watch CI, report the outcome and stop. Merge requires your explicit request and a fresh check of the reviewed head and base.
 
 ## Key Features
 
-- **Two review modes** — `cloud` (GitHub bots, autonomous through merge) and `local` (in-process Claude subagent + Codex companion when `@codex` is configured, never auto-merges). Saved as a default in the config and overridable per run with a leading `local`/`cloud` flag
+- **Two review modes** — override the saved mode per run with `cloud` or `local`.
 - **Reviewer onboarding** — on first run asks `@claude` / `@codex` / both plus a default mode, stores the choice globally at `~/.claude/cycle-review/config.json`, re-runnable with `/cycle-review onboard`
 - **Simple fixed-window waiting (cloud)** — one ~50-line committed driver waits a single window then probes the API, printing only `DONE` / `ERROR`; it tracks no per-reviewer state and never resumes — all interpretation lives in triage. An outage (`ERROR`) is never mistaken for "no findings"
-- **Claude usage-limit fallback** — if Claude hits its usage cap, continues on Codex when configured, otherwise notifies and stops without waiting for the limit to reset
+- **Silence gate** — retry twice if a configured reviewer is silent or usage-limited, then stop.
 - **Multi-PR planning** — detects file overlap and PR stacks, picks merge order
 - **Sandbox-aware waiting** — runs the waiter and `gh` calls in the background with the sandbox disabled; never relies on blocked leading `sleep N && ...` patterns
 - **Multi-reviewer support** — processes comments from all reviewers, not just the bot
