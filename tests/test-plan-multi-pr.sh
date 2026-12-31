@@ -49,7 +49,7 @@ case "$1 $2" in
       case $CASE in
         none|closed|stale_closed) state=CLOSED ;;
         stale_merged|stale_mixed) state=MERGED ;;
-        foreign) login=other ;;
+        foreign|foreign_listed) login=other ;;
       esac
       pr 2 | jq --arg login "$login" --arg state "$state" --arg scenario "$CASE" '
         . + {author:{login:$login},state:$state}
@@ -98,7 +98,7 @@ check closed '' '.order==[1]'
 check stale_closed '' '.order==[] and .prs==[]'
 check stale_merged '' '.order==[] and .prs==[]'
 check stale_mixed '' '.order==[1] and [.prs[].number]==[1]'
-for scenario in view_stack list_stack view_head; do
+for scenario in view_stack list_stack view_head foreign_listed; do
   check "$scenario" '' '.error=="GH_ERROR"'
   if grep -q '^pr diff ' "$LOG"; then exit 1; fi
 done

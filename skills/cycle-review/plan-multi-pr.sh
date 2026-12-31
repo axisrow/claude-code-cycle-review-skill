@@ -43,8 +43,9 @@ fetch_prs() {
         | if $current==null then .
           elif $current.state=="OPEN" then
             select($current.author.login | type=="string" and length>0)
-            # Either lookup could be stale. Both refs determine stack membership.
+            # An @me result must agree with the branch lookup on author and stack refs.
             | select(all(.[] | select(.number==$current.number);
+                $current.author.login==$me and
                 .baseRefName==$current.baseRefName and .headRefName==$current.headRefName))
             | if $current.author.login==$me and all(.[]; .number!=$current.number)
               then . + [($current | del(.state,.author))] else . end
