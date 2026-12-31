@@ -8,6 +8,11 @@ set -uo pipefail
 
 finish() { printf '%s\n' "$1"; exit 0; }
 
+# Group and other write bits must both be clear.
+owner_controlled() {
+  [[ $(LC_ALL=C ls -ld -- "$1" | cut -c6,9) == -- ]]
+}
+
 open_record() {
   umask 077
   [[ ${PR:-} =~ ^[1-9][0-9]*$ ]] || finish 'ERROR invalid PR'
@@ -21,7 +26,7 @@ open_record() {
     dir="$dir/$part"
     mkdir -p -- "$dir" && [[ -O $dir && ! -L $dir && -r $dir && -x $dir ]] ||
       finish 'ERROR unsafe state directory'
-    [[ $(LC_ALL=C ls -ld "$dir" | cut -c6,9) == -- ]] || finish 'ERROR writable state directory'
+    owner_controlled "$dir" || finish 'ERROR writable state directory'
   done
   record="$dir/$PR-verified.json"
   mkdir "$record.lock" || finish 'ERROR record locked or inaccessible'
@@ -62,6 +67,7 @@ write_record() {
 
 verify() {
   [[ -e $record ]] || finish NO_RECORD
+  owner_controlled "$record" || finish 'ERROR writable record'
   snapshot=$(jq -ces 'select(length == 1) | .[0] |
     select(type == "object" and length == 4) |
     {author, reviewed_head_sha, reviewed_base_ref, reviewed_base_sha} |

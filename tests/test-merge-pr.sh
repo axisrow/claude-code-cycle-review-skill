@@ -5,6 +5,15 @@ actions="$TMPDIR/actions"
 command_line="pr merge 17 --repo example/project --squash --delete-branch --match-head-commit $HEAD_SHA"
 expect NO_RECORD merge
 expect OK binding write
+# Only owner-controlled records can authorize a merge, even with matching fields.
+for mode in 620 602; do
+  chmod "$mode" "$record"
+  expect 'ERROR writable record' merge
+  [[ ! -e $actions ]]
+  expect OK binding invalidate
+  [[ ! -e $record ]]
+  expect OK binding write
+done
 LIVE_HEAD="$BASE_SHA" expect DRIFTED merge
 expect OK binding write
 HELP_TEXT='--match-head-commit-unsafe' expect GH_TOO_OLD merge
