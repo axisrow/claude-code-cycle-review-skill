@@ -543,17 +543,11 @@ Check these in order. The first gate is the **silence gate** (both modes) — it
   - If nobody reviewed at all, notify the user and stop. (Local definition of "heard from": each configured reviewer returned a parseable review this round — `/review` produced a review, AND — when `@codex` is configured — Codex returned a parseable `.result` per step 4.4.)
 - **No `FIX` and no `UNVERIFIED` verdicts, AND every configured reviewer returned a verdict this round (no silence)** → this is the **final cycle**. (cloud: all configured bots heard from, round-bound; local: `/review` produced a review AND — when `@codex` is configured — Codex returned a parseable review.) (`UNVERIFIED` blocks finalization just like `FIX` — a behavioral claim we couldn't confirm or refute is not approval.) Do not require an explicit `APPROVED` review state — bot reviewers (e.g. `claude[bot]`) rarely emit it; given ALL reviewers answered, the absence of blocking issues IS the approval signal. **Before declaring final**, re-read the PR and confirm the reviewed snapshot is still intact (author + head + base unchanged since round start — base advancement is normal repo activity and must invalidate the round):
   ```bash
-  REPO_NWO=$(gh repo view --json nameWithOwner -q .nameWithOwner)            # Bash, dangerouslyDisableSandbox: true
-  STATE_DIR="${TMPDIR:-/tmp}/cycle-review/$REPO_NWO"; STATE_FILE="$STATE_DIR/$PR-verified.json"; mkdir -p "$STATE_DIR"
-  CURRENT=$(gh pr view <PR> --json author,headRefOid,baseRefName,baseRefOid)
-  jq -e --arg me "$ME" --arg head "$ROUND_HEAD_SHA" --arg bref "$ROUND_BASE_REF" --arg bsha "$ROUND_BASE_SHA" \
-    '(.author.login == $me or $me == "") and (.headRefOid == $head) and (.baseRefName == $bref) and (.baseRefOid == $bsha)' \
-    <<<"$CURRENT" >/dev/null || { rm -f "$STATE_FILE" "$STATE_FILE.tmp"; echo "PR head/base changed during review; restart step 4."; exit 1; }
-  umask 077
-  jq -n --arg author "${ME:-}" --arg head "$ROUND_HEAD_SHA" --arg bref "$ROUND_BASE_REF" --arg bsha "$ROUND_BASE_SHA" \
-    '{author:$author, reviewed_head_sha:$head, reviewed_base_ref:$bref, reviewed_base_sha:$bsha}' > "$STATE_FILE.tmp" && mv "$STATE_FILE.tmp" "$STATE_FILE" || { rm -f "$STATE_FILE" "$STATE_FILE.tmp"; echo "Could not persist review-binding record; stop."; exit 1; }
+  PR="<PR>" CMD=write AUTHOR="$PR_AUTHOR" HEAD_SHA="$ROUND_HEAD_SHA" \
+    BASE_REF="$ROUND_BASE_REF" BASE_SHA="$ROUND_BASE_SHA" \
+    bash "<path-to-skill-dir>/review-binding-record.sh"
   ```
-  (The `$me == ""` / `ME:-""` carve-out keeps cloud mode, where `ME` wasn't resolved, working — author-binding is a local-mode concern.) Post the replies/summary above for any non-`FIX` comments, then go to **step 9** (final gate — normally a no-op, since the deferred minor findings were already applied in step 7; posts the roll-up summary). After step 9: **both modes** proceed to step 10 (CI watch, read-only; auto-fix a red CI in a PR you own), then **stop and report** — the cycle does not merge (see the step 11 manual recipe).
+  Use step 4’s `PR_AUTHOR` in both modes. Read stdout and proceed only on `OK`. On `DRIFTED`, restart step 4. Otherwise stop and report the failure. Post the replies/summary above for any non-`FIX` comments, then go to **step 9** (final gate — normally a no-op, since the deferred minor findings were already applied in step 7; posts the roll-up summary). After step 9: **both modes** proceed to step 10 (CI watch, read-only; auto-fix a red CI in a PR you own), then **stop and report** — the cycle does not merge (see the step 11 manual recipe).
 - **Any `UNVERIFIED` verdict** → do NOT finalize. The cycle cannot prove or disprove the claim with the evidence it can produce. STOP, report the `UNVERIFIED` finding(s) and what reproducer/environment is missing, and hand back to the user — never let an unresolved behavioral claim look like approval.
 - **A configured reviewer is silent (silence gate failed) → retry the round up to 2 times, then STOP.** A silent reviewer is often transient (a 503 blip, throttling, a slow bot). So before handing back to the user, re-run the review round (step 4: re-ping the bots / re-run `/review` + Codex) up to **2** times total, re-checking the silence gate each round. If the silent reviewer comes back — proceed normally (triage the merged findings). If, after 2 retries, a configured reviewer is **still** silent: before STOP, if `ACTIVE_MODE=local` and `OWN_PR=true`, offer the **user-gated cloud fallback** in step 6.x (one targeted ping to the silent handle; never automatic). Otherwise **STOP — do NOT finalize, do NOT propose merge, do NOT tell the user "all clear" / "ready to merge".** Report to the user: which reviewer is silent, the observed cause (503 / usage-limit / timeout / unknown), how many rounds were tried, and that the cycle stopped because approval requires **every** configured reviewer to answer. The user then decides: retry later (when the upstream recovers), re-onboard to drop the silent reviewer from the config and re-run with the rest, or defer.
 
@@ -634,7 +628,7 @@ Reached only on the **final cycle** — when a round has no `FIX` verdicts (step
      4. **Commit and push** (conventional-commits style, e.g. `chore: apply non-blocking review nitpicks before merge`). On the PR, briefly note that the deferred minor findings were applied in `<sha>`.
      5. **A cleanup commit invalidates the review-binding record.** If this pass changes or pushes any file, the PR head has moved off the reviewed `ROUND_HEAD_SHA` — the binding no longer holds. Delete the record **before the first cleanup edit** (not after the push), then make the edits, commit, push, and **return to step 4 as a re-review of this same cycle** (per step 8's "cycles vs. re-reviews" rule — this does NOT consume one of the 3 cycles, and is capped at 2 re-reviews before stopping) for a fresh clean review of the new head (do **not** proceed straight to CI/merge on a post-review commit):
         ```bash
-        rm -f "$STATE_FILE" "$STATE_FILE.tmp"   # before the first cleanup edit, if anything will be changed/pushed
+        PR="<PR>" CMD=invalidate bash "<path-to-skill-dir>/review-binding-record.sh"  # stop unless OK
         ```
         Then: **both modes** proceed to step 10 (CI watch, read-only) once that re-review comes back clean, then **stop and report**. The record persists for the manual-merge recipe (step 11), which the user may run later — it is not part of the cycle.
 
@@ -668,7 +662,11 @@ If any check has failed — read the logs of the failed run:
 gh run list --branch <HEAD_BRANCH> --limit 5 --json databaseId,name,status,conclusion --jq '.[] | select(.conclusion == "failure")'
 gh run view <RUN_ID> --log-failed
 ```
-Identify the root cause, apply fixes, commit and push (follow the commit style from step 8), then **return to step 4 as a re-review of this same cycle** (per step 8's "cycles vs. re-reviews" rule — this does NOT consume one of the 3 cycles, and is capped at 2 re-reviews before stopping) for a fresh clean review of the new head — a post-review commit invalidates the review-binding record (as in step 9), so the cycle re-reviews and re-watches CI. Repeat until a clean review lands on a green-CI head; then **stop and report** (do not merge — that is the user's action).
+Identify the root cause. For **your own PR only**, invalidate the binding **before the first CI fix edit**, as in step 9. Stop unless the helper returns `OK`.
+```bash
+PR="<PR>" CMD=invalidate bash "<path-to-skill-dir>/review-binding-record.sh"
+```
+Apply fixes, commit and push (follow the commit style from step 8), then **return to step 4 as a re-review of this same cycle** (per step 8's "cycles vs. re-reviews" rule — this does NOT consume one of the 3 cycles, and is capped at 2 re-reviews before stopping) for a fresh clean review of the new head — a post-review commit invalidates the review-binding record (as in step 9), so the cycle re-reviews and re-watches CI. Repeat until a clean review lands on a green-CI head; then **stop and report** (do not merge — that is the user's action).
 
 **Ownership-aware (do not edit a foreign PR's CI failures locally).** Applying CI fixes — editing code, running the repo's test suite/linter (the global pre-commit rule), committing, pushing — is **only for a PR you own** (`OWN_PR=true`). For a **foreign PR** (`OWN_PR=false`), do **not** edit/test/commit locally: surface the CI failure to the user (and re-run the bots), do not fix someone else's CI failure on your machine. If a foreign PR's CI can't go green, stop and hand back to the user.
 
@@ -680,21 +678,9 @@ If the same CI check fails more than 2 times after fixes — notify the user and
 
 Load the record, re-read the live PR, and require that **author, head, base-ref, and base-sha all still match the record** — then merge. Any mismatch means the reviewed snapshot is no longer the PR in front of you → stop and re-review, do **not** refresh the stored values, and do **not** retry without the guard. (The record can only exist if the silence gate already passed — step 6 writes it solely from the terminal-success transition — so its presence is proof every configured reviewer answered that round.)
 ```bash
-REPO_NWO=$(gh repo view --json nameWithOwner -q .nameWithOwner)            # Bash, dangerouslyDisableSandbox: true
-STATE_FILE="${TMPDIR:-/tmp}/cycle-review/$REPO_NWO/$PR-verified.json"
-VERIFIED=$(jq -er --argjson pr <PR> 'select(.reviewed_head_sha and .reviewed_base_sha) | {head:.reviewed_head_sha, bref:.reviewed_base_ref, bsha:.reviewed_base_sha, author:.author}' "$STATE_FILE") \
-  || { echo "No review-binding record; stop without merging."; exit 1; }
-VERIFIED_HEAD=$(jq -r '.head' <<<"$VERIFIED")
-CURRENT=$(gh pr view <PR> --json author,headRefOid,baseRefName,baseRefOid)
-jq -e --arg head "$VERIFIED_HEAD" --argjson v "$VERIFIED" \
-  '(.headRefOid == $v.head) and (.baseRefName == $v.bref) and (.baseRefOid == $v.bsha) and (($v.author | length == 0) or (.author.login == $v.author))' \
-  <<<"$CURRENT" >/dev/null || { rm -f "$STATE_FILE" "$STATE_FILE.tmp"; echo "PR drifted from reviewed snapshot; re-review."; exit 1; }
-gh pr merge <PR> --squash --delete-branch --match-head-commit "$VERIFIED_HEAD"
-git checkout main
-git pull
-rm -f "$STATE_FILE" "$STATE_FILE.tmp"
+PR="<PR>" bash "<path-to-skill-dir>/merge-pr.sh"
 ```
-(The `author | length == 0` carve-out skips the author check in cloud mode, where `ME`/`author` weren't resolved.) If CI is not yet confirmed green, run step 10 first (read-only `gh pr checks --watch`), then run this recipe. If the installed `gh` lacks `--match-head-commit` (`gh pr merge --help` doesn't list it), **stop** — do not fall back to a plain compare-then-merge (that leaves the check-to-merge TOCTOU hole). Upgrade `gh` or merge manually with an equivalent expected-head guard.
+Run via Bash with `dangerouslyDisableSandbox: true` only after step 10 confirms green CI. Read stdout. Only `MERGED <squash SHA>` confirms success. On `NO_RECORD` or `DRIFTED`, stop and re-review. On `GH_TOO_OLD`, upgrade gh. Never retry without `--match-head-commit`. On `ERROR` or unexpected output, stop and inspect the live PR before any retry (the merge may already be queued or complete). The head guard is atomic. The base is checked at verification time only.
 
 If a multi-PR queue was built in step 2 and the user has merged a PR (via this recipe or manually):
 - pop the merged PR from the queue;
