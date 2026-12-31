@@ -16,7 +16,8 @@ jq -cs --slurpfile review "$REVIEW_FILE" '
     if (.title | type) != "string" or (.body | type) != "string" or
        (.recommendation | . != null and type != "string") or
        (.file | . != null and type != "string") or
-       (.line_start | . != null and (type != "number" or . != floor)) or
+       (.line_start | . != null and
+         (type != "number" or . != floor or . <= 0)) or
        (.title + .body | test("\\S") | not)
     then error("invalid Codex finding") else
       {reviewer: "codex", title, path: .file, line: .line_start,

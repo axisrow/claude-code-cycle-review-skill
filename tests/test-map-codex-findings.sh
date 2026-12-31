@@ -50,7 +50,7 @@ check nullable '{"result":{"findings":[
 ]}}' 'length == 1 and .[0].claim == "b" and .[0].path == null and .[0].line == null'
 
 # jq join would otherwise turn a boolean into reviewer prose.
-for fields in '{"recommendation":true}' '{"file":{}}' '{"line_start":[]}' '{"line_start":1.5}'; do
+for fields in '{"recommendation":true}' '{"file":{}}' '{"line_start":[]}' '{"line_start":1.5}' '{"line_start":0}' '{"line_start":-1}'; do
   input=$(jq -cn --argjson fields "$fields"     '{result:{findings:[({title:"A",body:"b",severity:"high"} + $fields)]}}')
   actual=$(bash "$script" <<<"$input" 2>/dev/null)
   if [[ $actual != ERROR ]]; then
