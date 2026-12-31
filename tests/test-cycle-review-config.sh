@@ -44,6 +44,17 @@ for invalid in '' '{' '{}' '{"reviewers":[]}' '{"reviewers":"@codex"}' '{} {"rev
   expect '{"error":"invalid config"}' CMD=read
 done
 
+for invalid in \
+  '{"reviewers":["@other"]}' \
+  '{"reviewers":["@codex"],"mode":"other"}' \
+  '{"reviewers":["@codex"],"mode":""}' \
+  '{"reviewers":["@codex"],"codex_model":42}' \
+  '{"reviewers":["@codex"],"codex_effort":false}'; do
+  printf '%s\n' "$invalid" > "$file"
+  expect NEEDS_ONBOARDING CMD=check
+  expect '{"error":"invalid config"}' CMD=read
+done
+
 printf '%s\n' '{"version":1,"reviewers":["@claude"]}' > "$file"
 expect CONFIGURED CMD=check
 check_read

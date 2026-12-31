@@ -20,7 +20,12 @@ case ${CMD:-} in
     # Keep the original non-empty array probe for legacy configs. Require one document.
     if [[ -f "$file" ]] && config=$(jq -ces '
       select(length == 1) | .[0] |
+      select(type == "object") |
       select(.reviewers | type == "array" and length > 0) |
+      select(all(.reviewers[]; . == "@claude" or . == "@codex")) |
+      select((.mode // "cloud") == "cloud" or (.mode // "cloud") == "local") |
+      select((has("codex_model") | not) or (.codex_model | type == "string")) |
+      select((has("codex_effort") | not) or (.codex_effort | type == "string")) |
       {reviewers, mode: (.mode // "cloud"),
        codex_model: (.codex_model // ""), codex_effort: (.codex_effort // "")}
     ' "$file" 2>/dev/null); then
