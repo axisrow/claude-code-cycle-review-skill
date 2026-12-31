@@ -48,6 +48,11 @@ state 1 0 PR=42 CMD=increment-cycle
 state 3 0 CMD=read
 state 0 0 CMD=reset
 state 0 0 CMD=read
+# A clean first round reaches step 9 without spending a cycle.
+if sed -n '/^### 9[.]/,/^### 10[.]/p' "$skill" | grep -Eiq '(last|final) cycle'; then
+  echo 'FAIL step 9 counts a clean round as a cycle' >&2
+  exit 1
+fi
 state 0 1 CMD=increment-rereview REASON=step10
 check INVALID_INPUT CMD=increment-rereview REASON=
 check INVALID_INPUT CMD=increment-rereview REASON=step8
