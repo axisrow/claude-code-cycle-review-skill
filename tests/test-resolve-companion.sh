@@ -55,6 +55,18 @@ manifest '{"version":2,"plugins":{}}'
 out=$(run CODEX_COMPANION_PATH="$FORK_MJS")
 check "override valid" "$FORK_MJS" "$out"
 
+# A minimal environment may have no HOME. Overrides still take precedence.
+without_home() {
+  env -u HOME -u PLUGINS_MANIFEST -u CODEX_COMPANION_PATH -u CYCLE_REVIEW_CODEX_COMPANION_PATH \
+    "$@" bash "$SCRIPT"
+}
+out=$(without_home CODEX_COMPANION_PATH="$FORK_MJS")
+check "override without HOME" "$FORK_MJS" "$out"
+out=$(without_home CODEX_COMPANION_PATH="$TMP/missing")
+check "broken override without HOME" "OVERRIDE_BROKEN $TMP/missing" "$out"
+out=$(without_home)
+check "no default manifest without HOME" "NOT_FOUND" "$out"
+
 # --- override: broken (must NOT fall back to the manifest, even when it would hit) ---
 manifest "$(cat <<EOF
 {"version":2,"plugins":{"codex-fork@etopro-plugins":[
@@ -82,6 +94,8 @@ check "no warning when new name set" "" "$err"
 # --- manifest: single entry, fork layout ---
 out=$(run)
 check "manifest single entry (fork layout)" "$FORK_MJS" "$out"
+out=$(without_home PLUGINS_MANIFEST="$TMP/manifest.json")
+check "explicit manifest without HOME" "$FORK_MJS" "$out"
 
 # --- manifest: single entry, upstream direct layout ---
 manifest "$(cat <<EOF

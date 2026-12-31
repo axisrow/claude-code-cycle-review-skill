@@ -53,8 +53,6 @@
 
 set -uo pipefail
 
-MANIFEST="${PLUGINS_MANIFEST:-$HOME/.claude/plugins/installed_plugins.json}"
-
 # --- 1. Manual override (new name wins; old name is a one-release deprecation fallback) ---
 OVERRIDE="${CODEX_COMPANION_PATH:-}"
 if [ -z "$OVERRIDE" ] && [ -n "${CYCLE_REVIEW_CODEX_COMPANION_PATH:-}" ]; then
@@ -74,6 +72,12 @@ if [ -n "$OVERRIDE" ]; then
 fi
 
 # --- 2. Manifest resolver ---
+if [ -z "${PLUGINS_MANIFEST:-}" ] && [ -z "${HOME:-}" ]; then
+  echo "NOT_FOUND"
+  exit 0
+fi
+MANIFEST="${PLUGINS_MANIFEST:-$HOME/.claude/plugins/installed_plugins.json}"
+
 COMPANION=$(jq -r '
     .plugins // {} | to_entries[]
     | select(.key | split("@")[0] | test("^codex(-fork)?$"))
