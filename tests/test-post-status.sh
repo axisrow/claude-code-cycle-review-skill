@@ -61,6 +61,11 @@ for mode in denied malformed mismatch; do
   check "$mode" ERROR post
 done
 STATE=sucess check invalid ERROR ""
+(
+  shopt -s nocasematch
+  export BASHOPTS
+  STATE=SUCCESS check invalid ERROR ""
+)
 REPO_NWO=o/.. check invalid ERROR ""
 REPO_NWO="" check missing ERROR ""
 SHA="" check missing ERROR ""

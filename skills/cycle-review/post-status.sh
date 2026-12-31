@@ -32,6 +32,8 @@ error() {
   : "${STATE:?set STATE}"
 ) 2>/dev/null || error "set REPO_NWO, SHA and STATE"
 
+# An exported BASHOPTS can make case patterns accept uppercase states.
+shopt -u nocasematch
 case "$STATE" in
   pending|success|failure|error) ;;
   *) error "invalid STATE" ;;
