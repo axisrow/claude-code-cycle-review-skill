@@ -10,9 +10,13 @@ argument-hint: "[local|cloud] [pr-numbers...] [onboard]"
 
 Automated PR review cycle until full approval, with multi-PR merge strategy planning.
 
-PR numbers come from `$ARGUMENTS`. Parse them as a free-form string — accept any format (space-separated, comma-separated, prose like "twenty, twenty-one and twenty-five"). If `$ARGUMENTS` is empty — auto-detect the current PR from the branch via `gh pr view --json number -q .number`. Other authors' PRs are never included automatically; the user must pass their numbers explicitly.
+Before step 0, pass the raw `$ARGUMENTS` as data to the helper beside this file. Bind it as a safely quoted literal in `RAW_ARGS` for each Bash call. Never evaluate it as shell code. Stop on `ERROR` or invalid JSON.
 
-If `$ARGUMENTS` contains the standalone command token `onboard`, or the legacy flags `--onboard` / `--reconfigure`, strip that token out before parsing PR numbers and force step 0 (onboarding) to run again, overwriting the saved config. Treat `onboard` as the preferred user-facing form, e.g. `/cycle-review onboard`.
+```bash
+ARGUMENTS="$RAW_ARGS" CONFIG_MODE="" bash "<path-to-skill-dir>/resolve-mode-and-args.sh"
+```
+
+Use only `onboard` from this first call. If true (e.g. `/cycle-review onboard`), ignore the CONFIGURED shortcut in step 0 and force onboarding. Step 1 resolves the rest after the config is current.
 
 ## Review mode: cloud vs local
 
@@ -23,10 +27,7 @@ The skill has **two review modes**. Pick the active one in step 1 before anythin
 | **cloud** (default) | GitHub bots `@claude` / `@codex` pinged in a PR comment | yes — waits for the bots to post on GitHub | you want the same reviewers a human teammate would see on the PR, and a review cycle that hands back to you for merge (review-only on merge in both modes — see step 11) |
 | **local** | the built-in **`/review`** command (Agent-tool-free — Claude Code's own PR-review mechanic) reviewing the PR, **plus Codex (local companion) when `@codex` is configured** | no bot ping, no GitHub wait; only posts the findings as a PR comment afterwards | you want a fast review without waiting on GitHub bots, or the bots aren't installed. `/review` **always** runs; **if `@codex` is in your reviewers list, Codex also reviews locally** via its companion script (run in parallel, findings merged). No GitHub bot ping either way |
 
-**Mode selection — flag overrides config, config is the default:**
-- A standalone leading token `local` or `cloud` in `$ARGUMENTS` (also accept `--local` / `--cloud`) forces that mode for this run and is stripped out before parsing PR numbers — exactly like the `onboard` token.
-- Otherwise the mode comes from `mode` in the saved config (step 0).
-- If neither a flag nor a saved `mode` is present, default to `cloud` (backward-compatible).
+**Mode selection** (step 1) uses a leading `local` or `cloud` override, then the saved mode, then `cloud`.
 
 **Both modes are review-only on merge.** Each mode runs the full triage→reply→fix→commit→push loop, then watches CI (`gh pr checks --watch`, step 10 — read-only) and auto-fixes a red CI, then **stops and reports**. The skill **never merges on its own** — merge is a user action. A **Manual merge recipe** (step 11) is provided for when the user later asks to merge, but the cycle does not walk into it.
 
@@ -118,13 +119,15 @@ If a **codex-fork** is the installed codex plugin (the resolved plugin's `versio
 
 Decide cloud vs local for this run, then remember it — every later branch (steps 4, 5, 6, 9, 10, 11) reads it.
 
-1. **Flag wins.** If `$ARGUMENTS` had a standalone leading `local` / `cloud` (or `--local` / `--cloud`) token, use that mode and remember it was stripped from PR-number parsing.
-2. **Else config.** Use the `mode` read in step 0 (`"cloud"` when the field is absent).
-3. **Announce it** so the run is self-documenting, e.g. `Review mode: local (built-in /review).` or `Review mode: cloud (pinging @claude @codex).` (Both modes are review-only on merge — see step 11.)
+Run the helper again with the original raw input and the active mode from step 0 in `SAVED_MODE` (empty if absent).
 
-4. **Dev-mode per-run override (codex-fork only).** Parse and strip these tokens from `$ARGUMENTS` before PR-number parsing, exactly like the `local`/`cloud`/`onboard` tokens:
-   - `--model <v>` (or `model=<v>`) → `RUN_MODEL=<v>` — overrides `codex_model` for this run.
-   - `--effort <v>` (or `effort=<v>`) → `RUN_EFFORT=<v>` — overrides `codex_effort` for this run.
+```bash
+ARGUMENTS="$RAW_ARGS" CONFIG_MODE="$SAVED_MODE" bash "<path-to-skill-dir>/resolve-mode-and-args.sh"
+```
+
+1. Announce `mode`, e.g. `Review mode: local (built-in /review).` or `Review mode: cloud (pinging @claude @codex).`
+2. Interpret only `remaining_args` as PR numbers. Accept spaces, commas or prose like "twenty, twenty-one and twenty-five". If empty, detect the current PR via `gh pr view --json number -q .number`. Other authors' PRs require explicit numbers.
+3. Use `run_model` and `run_effort` as `RUN_MODEL` and `RUN_EFFORT` (null means no override).
 
    These overrides apply **only under dev mode** (step 0 detected `CODEX_FORK=true`). On upstream codex they are ignored with a one-line note ("`--model`/`--effort` ignored — upstream codex doesn't accept them"). The resolved values (`RUN_MODEL`/`RUN_EFFORT`, else the config fields) are consumed in step 4.1 when building the companion flags.
 
@@ -148,7 +151,7 @@ Additionally, if `ACTIVE_MODE = local` and `OWN_PR = false`, force this PR's mod
 Skip the rest of this step only when there is exactly one PR to handle (single-PR run, no other open PRs by the same author).
 
 1. **Build the PR set:**
-   - If `$ARGUMENTS` lists explicit PR numbers — use exactly those (this is the only way other authors' PRs enter the queue).
+   - If `remaining_args` lists explicit PR numbers — use exactly those (this is the only way other authors' PRs enter the queue).
    - Otherwise — current PR plus the author's other open PRs:
      ```
      gh pr list --author "@me" --state open --json number,title,createdAt,headRefName,baseRefName --jq 'sort_by(.createdAt)'
