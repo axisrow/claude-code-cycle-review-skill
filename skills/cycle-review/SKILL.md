@@ -134,16 +134,15 @@ The `@codex` bot login is a best-effort default and can vary by integration. On 
 
 ### 2. Multi-PR strategy (run once per invocation)
 
-**Ownership gate (runs before any PR-controlled code executes).** The trust predicate throughout the skill is **ownership** (`author == @me`), NOT review mode — cloud is the default and legitimately reviews your own PRs, so mode is not a trust signal. For **each** PR, resolve ownership once; the rest of the skill (steps 3/4/6/7/9/10) gates local execution on it. **Fail-closed**: if either lookup fails or returns empty (auth/rate-limit/outage), `OWN_PR` defaults to `false` — never `true` on missing data:
+**Ownership gate (before any PR-controlled code executes).** For each PR, start with the mode selected in step 1. Run this block in Bash with `dangerouslyDisableSandbox: true` and carry the results forward for that PR. Repeat it at the start of every review round in step 4.
+
 ```bash
-set -euo pipefail
-ME=$(gh api user --jq .login)                                            # Bash, dangerouslyDisableSandbox: true
-PR_AUTHOR=$(gh pr view <PR> --json author -q .author.login)
-# Fail-closed: OWN_PR=true ONLY when both are non-empty AND match.
-# Empty-but-successful lookups (API quirk) → "" != "" is false → OWN_PR=false.
-test -n "$ME" && test -n "$PR_AUTHOR" && [ "$PR_AUTHOR" = "$ME" ] && OWN_PR=true || OWN_PR=false
+OWNERSHIP=$(PR="$PR" ACTIVE_MODE="$ACTIVE_MODE" bash "<path-to-skill-dir>/resolve-ownership.sh") || exit 1
+OWN_PR=$(jq -r '.own_pr' <<<"$OWNERSHIP") || exit 1
+ACTIVE_MODE=$(jq -er '.effective_mode' <<<"$OWNERSHIP") || exit 1
+ME=$(jq -r 'if .effective_mode == "local" then .me else "" end' <<<"$OWNERSHIP") || exit 1
 ```
-Additionally, if `ACTIVE_MODE = local` and `OWN_PR = false`, force this PR's mode to **cloud** (local mode won't run `/review`/Codex/repro on a foreign PR anyway). But note: **a foreign PR in cloud mode still must not have its code executed locally** — steps 3/7/9/10 gate local edits/test/lint/repro/CI-fix on `OWN_PR`, not on mode. `OWN_PR=false` ⇒ no local execution of PR-controlled code anywhere, regardless of mode. `OWN_PR=true` ⇒ local execution is allowed (it's your own code), in whichever mode is active.
+Only matching non-empty logins establish ownership. Failed or empty lookups and foreign PRs force cloud mode. Announce any switch from local to cloud. Keep `ME` empty in cloud mode for step 6's local-only author binding. But note: **a foreign PR in cloud mode still must not have its code executed locally** — steps 3/7/9/10 gate local edits/test/lint/repro/CI-fix on `OWN_PR`, not on mode. `OWN_PR=false` ⇒ no local execution of PR-controlled code anywhere, regardless of mode. `OWN_PR=true` ⇒ local execution is allowed (it's your own code), in whichever mode is active.
 
 Skip the rest of this step only when there is exactly one PR to handle (single-PR run, no other open PRs by the same author).
 
@@ -215,20 +214,11 @@ Run this **once per PR, before step 4** — do NOT ask the bots to review a half
 
 ### 4. Request review
 
-**Local mode is for your own PRs only.** Resolve the author for **each** PR (including every PR in a multi-PR queue) and force cloud mode for anything you didn't author (ownership gate + isolation rationale in step 2):
-```bash
-ME=$(gh api user --jq .login)                                            # Bash, dangerouslyDisableSandbox: true
-PR_SNAPSHOT=$(gh pr view <PR> --json author,headRefOid,baseRefName,baseRefOid)
-PR_AUTHOR=$(jq -r '.author.login' <<<"$PR_SNAPSHOT")
-if [ "$ACTIVE_MODE" = "local" ] && [ "$PR_AUTHOR" != "$ME" ]; then
-  ACTIVE_MODE=cloud
-  echo "PR #<PR> is authored by $PR_AUTHOR, not $ME — forcing cloud mode (local review is for your own PRs only)."
-fi
-```
-For a foreign PR, do **not** launch `/review`, the local Codex companion, or any local executable reproduction. If cloud review then cannot run, stop.
+**Local mode is for your own PRs only.** Re-run the step 2 `resolve-ownership.sh` block for this PR using its current mode, refreshing `OWN_PR`, `ACTIVE_MODE` and `ME` before launching reviewers. For a foreign PR, do **not** launch `/review`, the local Codex companion, or any local executable reproduction. If cloud review then cannot run, stop.
 
 **Bind this review round to both sides of the reviewed diff** (head **and** base — base advancement is normal repo activity, and a review against a stale base must not authorize a merge). Resolve all four once, at round start; all review collection, static verification, scratch-worktree reproduction, and triage in this round apply only to this snapshot:
 ```bash
+PR_SNAPSHOT=$(gh pr view "$PR" --json headRefOid,baseRefName,baseRefOid) || exit 1
 ROUND_HEAD_SHA=$(jq -r '.headRefOid' <<<"$PR_SNAPSHOT")
 ROUND_BASE_REF=$(jq -r '.baseRefName' <<<"$PR_SNAPSHOT")
 ROUND_BASE_SHA=$(jq -r '.baseRefOid'  <<<"$PR_SNAPSHOT")
